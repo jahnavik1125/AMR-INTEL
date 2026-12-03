@@ -1,0 +1,14 @@
+# AMR-INTEL Phase 2 Big Data Processing Dependencies
+# Core (Local-mode + Docker):
+pyarrow>=18.0.0
+pandas>=2.2.0
+numpy>=1.26.0
+scipy>=1.13.0
+requests>=2.32.0
+jsonschema>=4.23.0
+PyYAML>=6.0.2
+
+# Distributed Cluster Connectors (used when running against Docker/live cluster):
+pyspark==3.5.3
+pymongo>=4.10.0
+cassandra-driver>=3.29.2
