@@ -80,6 +80,47 @@ services:
       retries: 10
       start_period: 60s
 
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: amr-intel-backend
+    profiles: ["core", "full"]
+    ports:
+      - "${BACKEND_PORT:-8000}:8000"
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      EXECUTION_MODE: docker
+      STORAGE_MODE: ${STORAGE_MODE:-local}
+      MONGO_URI: mongodb://mongodb:27017
+      MONGO_DB_NAME: ${MONGO_DB_NAME:-amr_intel}
+      CASSANDRA_HOSTS: cassandra
+      CASSANDRA_PORT: 9042
+      CASSANDRA_KEYSPACE: ${CASSANDRA_KEYSPACE:-amr_intel}
+      HDFS_NAMENODE_HOST: hdfs-namenode
+      HDFS_WEBHDFS_PORT: 9870
+      SPARK_MASTER_URL: spark://spark-master:7077
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-4-hydrogen}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
+    volumes:
+      - ./.local_data:/app/.local_data
+      - ./data/raw:/app/data/raw:ro
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    mem_limit: 512m
+    mem_reservation: 192m
+    restart: unless-stopped
+    networks:
+      - amr_net
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/api/v1/health', timeout=3)\" || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
   # ----------------------------------------------------------------------------
   # BIGDATA PROFILE: Hadoop HDFS (NameNode + DataNode) & Apache Spark
   # ----------------------------------------------------------------------------

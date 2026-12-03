@@ -1,0 +1,9 @@
+[project]
+name = "amr-intel-backend"
+version = "0.3.0"
+description = "AMR-INTEL Async FastAPI Backend & Grounded Gemini AI Epidemiological Intelligence Layer"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+testpaths = ["../tests"]
+pythonpath = ["..", "."]
