@@ -1,0 +1,103 @@
+{
+  "source_domain": "WHO_REFERENCE_TAXONOMY",
+  "official_authority": "World Health Organization (WHO)",
+  "publication_title": "WHO bacterial priority pathogens list, 2024: bacterial pathogens of public health importance to guide research, development and strategies to prevent and control antimicrobial resistance",
+  "isbn": "978-92-4-009346-1",
+  "publication_date": "2024-05-17",
+  "source_url": "https://www.who.int/publications/i/item/9789240093461",
+  "notes": "Official WHO BPPL 2024 priority classification reference metadata (not surveillance observations). Used strictly to map verified pathogen-resistance pairs to clinical criticality weight C_s in the AMR Risk Index.",
+  "pathogens": [
+    {
+      "pathogen": "Acinetobacter baumannii",
+      "family": "Moraxellaceae",
+      "resistance_phenotype": "Carbapenem-resistant",
+      "priority_tier": "CRITICAL"
+    },
+    {
+      "pathogen": "Enterobacterales",
+      "representative_species": ["Escherichia coli", "Klebsiella pneumoniae", "Enterobacter spp."],
+      "family": "Enterobacteriaceae",
+      "resistance_phenotype": "Third-generation cephalosporin-resistant",
+      "priority_tier": "CRITICAL"
+    },
+    {
+      "pathogen": "Enterobacterales",
+      "representative_species": ["Escherichia coli", "Klebsiella pneumoniae", "Enterobacter spp."],
+      "family": "Enterobacteriaceae",
+      "resistance_phenotype": "Carbapenem-resistant",
+      "priority_tier": "CRITICAL"
+    },
+    {
+      "pathogen": "Mycobacterium tuberculosis",
+      "family": "Mycobacteriaceae",
+      "resistance_phenotype": "Rifampicin-resistant",
+      "priority_tier": "CRITICAL"
+    },
+    {
+      "pathogen": "Salmonella Typhi",
+      "family": "Enterobacteriaceae",
+      "resistance_phenotype": "Fluoroquinolone-resistant",
+      "priority_tier": "HIGH"
+    },
+    {
+      "pathogen": "Shigella spp.",
+      "family": "Enterobacteriaceae",
+      "resistance_phenotype": "Fluoroquinolone-resistant",
+      "priority_tier": "HIGH"
+    },
+    {
+      "pathogen": "Enterococcus faecium",
+      "family": "Enterococcaceae",
+      "resistance_phenotype": "Vancomycin-resistant",
+      "priority_tier": "HIGH"
+    },
+    {
+      "pathogen": "Pseudomonas aeruginosa",
+      "family": "Pseudomonadaceae",
+      "resistance_phenotype": "Carbapenem-resistant",
+      "priority_tier": "HIGH"
+    },
+    {
+      "pathogen": "Non-typhoidal Salmonella",
+      "family": "Enterobacteriaceae",
+      "resistance_phenotype": "Fluoroquinolone-resistant",
+      "priority_tier": "HIGH"
+    },
+    {
+      "pathogen": "Neisseria gonorrhoeae",
+      "family": "Neisseriaceae",
+      "resistance_phenotype": "Third-generation cephalosporin-resistant and/or fluoroquinolone-resistant",
+      "priority_tier": "HIGH"
+    },
+    {
+      "pathogen": "Staphylococcus aureus",
+      "family": "Staphylococcaceae",
+      "resistance_phenotype": "Methicillin-resistant",
+      "priority_tier": "HIGH"
+    },
+    {
+      "pathogen": "Streptococcus pyogenes",
+      "family": "Streptococcaceae",
+      "resistance_phenotype": "Macrolide-resistant",
+      "priority_tier": "MEDIUM"
+    },
+    {
+      "pathogen": "Streptococcus pneumoniae",
+      "family": "Streptococcaceae",
+      "resistance_phenotype": "Macrolide-resistant",
+      "priority_tier": "MEDIUM"
+    },
+    {
+      "pathogen": "Haemophilus influenzae",
+      "family": "Pasteurellaceae",
+      "resistance_phenotype": "Ampicillin-resistant",
+      "priority_tier": "MEDIUM"
+    },
+    {
+      "pathogen": "Streptococcus agalactiae",
+      "family": "Streptococcaceae",
+      "resistance_phenotype": "Penicillin-resistant",
+      "priority_tier": "MEDIUM"
+    }
+  ]
+}

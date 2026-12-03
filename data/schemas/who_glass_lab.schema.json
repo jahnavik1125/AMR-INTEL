@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://amr-intel.local/schemas/who_glass_lab.schema.json",
+  "title": "WHO GLASS Laboratory Surveillance Record",
+  "description": "Strict schema for verified WHO GLASS laboratory isolate surveillance records containing real isolate denominators (n_tested, n_resistant). Must never be mixed with WHO GHO indicator records.",
+  "type": "object",
+  "required": [
+    "source_domain",
+    "country_code",
+    "year",
+    "specimen_type",
+    "pathogen",
+    "antibiotic",
+    "n_tested",
+    "n_resistant",
+    "resistance_pct",
+    "has_isolate_denominator",
+    "source_publication_date",
+    "source_dataset_name"
+  ],
+  "properties": {
+    "source_domain": {
+      "const": "WHO_GLASS_LAB_SURVEILLANCE"
+    },
+    "country_code": {
+      "type": "string",
+      "minLength": 2,
+      "maxLength": 10
+    },
+    "country_name": {
+      "type": ["string", "null"]
+    },
+    "who_region": {
+      "type": ["string", "null"]
+    },
+    "year": {
+      "type": "integer",
+      "minimum": 2015,
+      "maximum": 2100
+    },
+    "specimen_type": {
+      "type": "string",
+      "minLength": 1
+    },
+    "pathogen": {
+      "type": "string",
+      "minLength": 1
+    },
+    "antibiotic": {
+      "type": "string",
+      "minLength": 1
+    },
+    "n_tested": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "n_resistant": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "n_intermediate": {
+      "type": ["integer", "null"],
+      "minimum": 0
+    },
+    "n_susceptible": {
+      "type": ["integer", "null"],
+      "minimum": 0
+    },
+    "resistance_pct": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 100
+    },
+    "has_isolate_denominator": {
+      "const": true
+    },
+    "denominator_status": {
+      "type": "string",
+      "enum": ["VALID_CLSI_30_PLUS", "LOW_DENOMINATOR_10_TO_29", "INSUFFICIENT_UNDER_10"]
+    },
+    "source_publication_date": {
+      "type": "string",
+      "minLength": 4
+    },
+    "source_dataset_name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "source_url": {
+      "type": ["string", "null"]
+    }
+  },
+  "additionalProperties": false
+}

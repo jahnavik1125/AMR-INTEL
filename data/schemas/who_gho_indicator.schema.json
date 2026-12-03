@@ -1,0 +1,119 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://amr-intel.local/schemas/who_gho_indicator.schema.json",
+  "title": "WHO GHO OData AMR Indicator Record",
+  "description": "Strict schema for verified WHO Global Health Observatory (GHO) OData API AMR/GLASS/GASP indicator records. Distinct from WHO GLASS laboratory isolate surveillance exports.",
+  "type": "object",
+  "required": [
+    "source_domain",
+    "record_id",
+    "indicator_code",
+    "indicator_name",
+    "value_unit",
+    "spatial_dim",
+    "spatial_dim_type",
+    "year",
+    "who_publication_date",
+    "has_isolate_denominator",
+    "source_url"
+  ],
+  "properties": {
+    "source_domain": {
+      "const": "WHO_GHO_INDICATOR"
+    },
+    "record_id": {
+      "type": ["integer", "string"]
+    },
+    "indicator_code": {
+      "type": "string",
+      "minLength": 1
+    },
+    "indicator_name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "value_unit": {
+      "type": "string",
+      "enum": ["PERCENT", "ISOLATE_COUNT", "CATEGORICAL_STATUS"]
+    },
+    "spatial_dim": {
+      "type": "string",
+      "minLength": 2
+    },
+    "spatial_dim_type": {
+      "type": "string",
+      "minLength": 1
+    },
+    "country_name": {
+      "type": ["string", "null"]
+    },
+    "parent_location_code": {
+      "type": ["string", "null"]
+    },
+    "parent_location": {
+      "type": ["string", "null"]
+    },
+    "year": {
+      "type": "integer",
+      "minimum": 2000,
+      "maximum": 2100
+    },
+    "time_dimension_begin": {
+      "type": ["string", "null"]
+    },
+    "time_dimension_end": {
+      "type": ["string", "null"]
+    },
+    "numeric_value": {
+      "type": ["number", "null"]
+    },
+    "low_value": {
+      "type": ["number", "null"]
+    },
+    "high_value": {
+      "type": ["number", "null"]
+    },
+    "display_value": {
+      "type": ["string", "null"]
+    },
+    "dim1": {
+      "type": ["string", "null"]
+    },
+    "dim1_type": {
+      "type": ["string", "null"]
+    },
+    "comments": {
+      "type": ["string", "null"]
+    },
+    "who_publication_date": {
+      "type": "string",
+      "minLength": 4
+    },
+    "has_isolate_denominator": {
+      "const": false
+    },
+    "source_url": {
+      "type": "string",
+      "format": "uri"
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "value_unit": { "const": "PERCENT" } } },
+      "then": {
+        "properties": {
+          "numeric_value": { "type": "number", "minimum": 0, "maximum": 100 }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "value_unit": { "const": "ISOLATE_COUNT" } } },
+      "then": {
+        "properties": {
+          "numeric_value": { "type": "number", "minimum": 0 }
+        }
+      }
+    }
+  ],
+  "additionalProperties": false
+}

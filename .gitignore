@@ -1,0 +1,57 @@
+# Environment, credentials & API keys
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+credentials.json
+*secret*.json
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Node / Frontend
+node_modules/
+frontend/dist/
+frontend/.vite/
+npm-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Local Big Data / Storage fallbacks & runtime artifacts
+.local_data/
+spark-warehouse/
+metastore_db/
+derby.log
+*.crc
+._SUCCESS.crc
+
+# Downloaded raw WHO datasets (reproducible via data/scripts/fetch_who_data.py)
+# NOTE: data/raw/manifest.json IS intentionally tracked for dataset provenance and SHA-256 checksums.
+data/raw/who_gho_sdg3d2/
+data/raw/who_glass_lab/*.csv
+data/raw/who_glass_lab/*.jsonl
+data/raw/who_glass_lab/*.xlsx
+data/raw/who_reference/*.xlsx
+data/raw/who_reference/who_aware_2023.json
+
+# OS, IDE & temporary files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log
+*.tmp
+*.bak
+tmp/

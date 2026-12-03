@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://amr-intel.local/schemas/dataset_manifest.schema.json",
+  "title": "AMR-INTEL Verified Dataset Manifest",
+  "description": "Cryptographic provenance and source verification manifest for all official WHO datasets ingested into AMR-INTEL.",
+  "type": "object",
+  "required": [
+    "manifest_version",
+    "generated_at_utc",
+    "datasets"
+  ],
+  "properties": {
+    "manifest_version": {
+      "type": "string"
+    },
+    "generated_at_utc": {
+      "type": "string"
+    },
+    "datasets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "dataset_id",
+          "source_domain",
+          "official_authority",
+          "source_url",
+          "local_path",
+          "sha256",
+          "byte_size",
+          "downloaded_at_utc",
+          "source_publication_date",
+          "record_count",
+          "verification_status"
+        ],
+        "properties": {
+          "dataset_id": { "type": "string", "minLength": 1 },
+          "source_domain": {
+            "type": "string",
+            "enum": [
+              "WHO_GHO_INDICATOR",
+              "WHO_GLASS_LAB_SURVEILLANCE",
+              "WHO_REFERENCE_TAXONOMY"
+            ]
+          },
+          "official_authority": { "type": "string", "minLength": 1 },
+          "source_url": { "type": "string", "minLength": 1 },
+          "http_status": { "type": ["integer", "null"] },
+          "import_mode": {
+            "type": "string",
+            "enum": ["OFFICIAL_API_FETCH", "OFFICIAL_FILE_DOWNLOAD", "OFFICIAL_MANUAL_IMPORT"]
+          },
+          "local_path": { "type": "string", "minLength": 1 },
+          "raw_snapshot_path": { "type": ["string", "null"] },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "byte_size": { "type": "integer", "minimum": 1 },
+          "downloaded_at_utc": { "type": "string", "minLength": 10 },
+          "source_publication_date": { "type": "string", "minLength": 4 },
+          "indicator_code": { "type": ["string", "null"] },
+          "indicator_name": { "type": ["string", "null"] },
+          "record_count": { "type": "integer", "minimum": 0 },
+          "has_isolate_denominator": { "type": "boolean" },
+          "verification_status": {
+            "type": "string",
+            "enum": ["VERIFIED_OFFICIAL", "VERIFIED_MANUAL_OFFICIAL_EXPORT"]
+          },
+          "notes": { "type": ["string", "null"] }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

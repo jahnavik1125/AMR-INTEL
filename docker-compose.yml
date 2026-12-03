@@ -1,0 +1,228 @@
+# ==============================================================================
+# AMR-INTEL — Memory-Optimized Docker Compose Stack (Student Dev Friendly)
+#
+# Profiles:
+#   core    : MongoDB + Cassandra (~1.5 GB RAM ceiling; backend/frontend added in Phases 3-4)
+#   bigdata : Hadoop HDFS (NameNode + DataNode) + Spark (Master + Worker) (~2.6 GB RAM ceiling)
+#   full    : All data & compute services combined (~4.1 GB RAM ceiling)
+#
+# Usage (PowerShell / Bash):
+#   docker compose --profile core up -d
+#   docker compose --profile bigdata up -d
+#   docker compose --profile full up -d
+# ==============================================================================
+
+name: amr-intel
+
+networks:
+  amr_net:
+    driver: bridge
+
+volumes:
+  mongo_data:
+  cassandra_data:
+  hdfs_namenode_data:
+  hdfs_datanode_data:
+
+services:
+  # ----------------------------------------------------------------------------
+  # CORE PROFILE: Document Store & Wide-Column Time-Series Store
+  # ----------------------------------------------------------------------------
+  mongodb:
+    image: mongo:7.0
+    container_name: amr-intel-mongodb
+    profiles: ["core", "full"]
+    command: ["mongod", "--wiredTigerCacheSizeGB", "${MONGO_WIREDTIGER_CACHE_GB:-0.25}"]
+    ports:
+      - "27017:27017"
+    environment:
+      MONGO_INITDB_DATABASE: ${MONGO_DB_NAME:-amr_intel}
+    volumes:
+      - mongo_data:/data/db
+    mem_limit: 512m
+    mem_reservation: 256m
+    restart: unless-stopped
+    networks:
+      - amr_net
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  cassandra:
+    image: cassandra:4.1
+    container_name: amr-intel-cassandra
+    profiles: ["core", "full"]
+    ports:
+      - "9042:9042"
+    environment:
+      CASSANDRA_CLUSTER_NAME: AMR-INTEL-Cluster
+      CASSANDRA_DC: ${CASSANDRA_DATACENTER:-datacenter1}
+      CASSANDRA_RACK: rack1
+      CASSANDRA_ENDPOINT_SNITCH: GossipingPropertyFileSnitch
+      MAX_HEAP_SIZE: ${CASSANDRA_MAX_HEAP_SIZE:-512M}
+      HEAP_NEWSIZE: ${CASSANDRA_HEAP_NEWSIZE:-128M}
+      JVM_OPTS: "-XX:+UseG1GC -Dcassandra.skip_wait_for_gossip_to_settle=0 -Dcassandra.initial_token=0"
+    volumes:
+      - cassandra_data:/var/lib/cassandra
+      - ./database/cassandra:/docker-entrypoint-initdb.d:ro
+    mem_limit: 1024m
+    mem_reservation: 512m
+    restart: unless-stopped
+    networks:
+      - amr_net
+    healthcheck:
+      test: ["CMD-SHELL", "cqlsh -e 'DESCRIBE KEYSPACES' >/dev/null 2>&1 || exit 1"]
+      interval: 20s
+      timeout: 10s
+      retries: 10
+      start_period: 60s
+
+  # ----------------------------------------------------------------------------
+  # BIGDATA PROFILE: Hadoop HDFS (NameNode + DataNode) & Apache Spark
+  # ----------------------------------------------------------------------------
+  hdfs-namenode:
+    image: apache/hadoop:3.3.6
+    container_name: amr-intel-hdfs-namenode
+    profiles: ["bigdata", "full"]
+    hostname: hdfs-namenode
+    user: root
+    command:
+      - /bin/bash
+      - -c
+      - |
+        if [ ! -d /hadoop/dfs/name/current ]; then
+          hdfs namenode -format -force -nonInteractive
+        fi
+        hdfs namenode
+    ports:
+      - "9870:9870"
+      - "9000:9000"
+    environment:
+      HADOOP_HEAPSIZE_MAX: ${HADOOP_HEAPSIZE_MAX:-384m}
+      HADOOP_HEAPSIZE_MIN: 128m
+      HDFS_NAMENODE_USER: root
+    volumes:
+      - hdfs_namenode_data:/hadoop/dfs/name
+      - ./bigdata/hadoop/config/core-site.xml:/opt/hadoop/etc/hadoop/core-site.xml:ro
+      - ./bigdata/hadoop/config/hdfs-site.xml:/opt/hadoop/etc/hadoop/hdfs-site.xml:ro
+      - ./data:/opt/amr-intel/data:ro
+      - ./bigdata/mapreduce:/opt/amr-intel/mapreduce:ro
+    mem_limit: 512m
+    mem_reservation: 256m
+    restart: unless-stopped
+    networks:
+      - amr_net
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:9870/jmx?qry=Hadoop:service=NameNode,name=NameNodeStatus >/dev/null || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+
+  hdfs-datanode:
+    image: apache/hadoop:3.3.6
+    container_name: amr-intel-hdfs-datanode
+    profiles: ["bigdata", "full"]
+    hostname: hdfs-datanode
+    user: root
+    depends_on:
+      hdfs-namenode:
+        condition: service_healthy
+    command: ["hdfs", "datanode"]
+    ports:
+      - "9864:9864"
+    environment:
+      HADOOP_HEAPSIZE_MAX: ${HADOOP_HEAPSIZE_MAX:-384m}
+      HADOOP_HEAPSIZE_MIN: 128m
+      HDFS_DATANODE_USER: root
+    volumes:
+      - hdfs_datanode_data:/hadoop/dfs/data
+      - ./bigdata/hadoop/config/core-site.xml:/opt/hadoop/etc/hadoop/core-site.xml:ro
+      - ./bigdata/hadoop/config/hdfs-site.xml:/opt/hadoop/etc/hadoop/hdfs-site.xml:ro
+    mem_limit: 512m
+    mem_reservation: 256m
+    restart: unless-stopped
+    networks:
+      - amr_net
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:9864/jmx?qry=Hadoop:service=DataNode,name=DataNodeInfo >/dev/null || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+
+  spark-master:
+    image: apache/spark:3.5.3-python3
+    container_name: amr-intel-spark-master
+    profiles: ["bigdata", "full"]
+    hostname: spark-master
+    command:
+      - /opt/spark/bin/spark-class
+      - org.apache.spark.deploy.master.Master
+      - --host
+      - spark-master
+      - --port
+      - "7077"
+      - --webui-port
+      - "8080"
+    ports:
+      - "7077:7077"
+      - "8080:8080"
+    environment:
+      SPARK_DAEMON_MEMORY: 384m
+      SPARK_NO_DAEMONIZE: "true"
+    volumes:
+      - ./bigdata/spark:/opt/amr-intel/spark:ro
+      - ./data:/opt/amr-intel/data:ro
+    mem_limit: 640m
+    mem_reservation: 256m
+    restart: unless-stopped
+    networks:
+      - amr_net
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/json/ >/dev/null || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+
+  spark-worker:
+    image: apache/spark:3.5.3-python3
+    container_name: amr-intel-spark-worker
+    profiles: ["bigdata", "full"]
+    hostname: spark-worker
+    depends_on:
+      spark-master:
+        condition: service_healthy
+    command:
+      - /opt/spark/bin/spark-class
+      - org.apache.spark.deploy.worker.Worker
+      - spark://spark-master:7077
+      - --cores
+      - "${SPARK_WORKER_CORES:-1}"
+      - --memory
+      - "${SPARK_WORKER_MEMORY:-768m}"
+      - --webui-port
+      - "8081"
+    ports:
+      - "8081:8081"
+    environment:
+      SPARK_DAEMON_MEMORY: 256m
+      SPARK_NO_DAEMONIZE: "true"
+    volumes:
+      - ./bigdata/spark:/opt/amr-intel/spark:ro
+      - ./data:/opt/amr-intel/data:ro
+    mem_limit: 1024m
+    mem_reservation: 384m
+    restart: unless-stopped
+    networks:
+      - amr_net
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8081/json/ >/dev/null || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 6
+      start_period: 25s
