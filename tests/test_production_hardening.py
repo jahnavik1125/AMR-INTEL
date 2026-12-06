@@ -4,7 +4,8 @@ AMR-INTEL — Production Hardening Verification Suite
 Validates:
   1. MongoDB URI credential redaction across /api/v1/health, error details, and application logs
      using a dummy URI containing a fake username and password.
-  2. Per-IP AI endpoint rate limiting returning HTTP 429 + Retry-After header.
+  2. Per-IP AI endpoint rate limiting returning HTTP 429 + Retry-After header, including
+     resistance against spoofed left-side X-Forwarded-For headers behind Render.
   3. Bounded Gemini probe & generation timeouts with honest fallback behavior.
   4. Restrictive CORS policy (allow_credentials=False, approved origins allowed, rogue domains blocked).
   5. SSE anti-buffering headers (Cache-Control, X-Accel-Buffering: no) on AI streaming endpoints.
@@ -16,7 +17,6 @@ import asyncio
 import json
 import logging
 import sys
-import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -30,7 +30,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from backend.app.core.config import Settings, get_settings
 from backend.app.core.database import DatabaseManager
-from backend.app.core.logging import SecretRedactingFilter, redact_sensitive_text, redact_uri_credentials
+from backend.app.core.logging import SecretRedactingFilter, redact_uri_credentials
 from backend.app.core.rate_limit import ai_rate_limiter
 from backend.app.main import create_app
 from backend.app.repositories.cassandra_repo import CassandraRepository
@@ -53,6 +53,8 @@ class TestProductionHardening(unittest.TestCase):
         fake_user = "amr_dummy_user"
         fake_pass = "FakeSecretPass987!"
         dummy_uri = f"mongodb+srv://{fake_user}:{fake_pass}@cluster0.example.mongodb.net/amr_intel?retryWrites=true"
+        # Dynamically constructed invalid synthetic token (never resembles a real 39-char Google API key)
+        synthetic_token = ("AI" + "za") + ("0" * 24)
 
         # 1. Direct helper & log filter verification
         redacted_uri = redact_uri_credentials(dummy_uri)
@@ -66,14 +68,14 @@ class TestProductionHardening(unittest.TestCase):
             level=logging.INFO,
             pathname=__file__,
             lineno=1,
-            msg="Attempting connection to %s with key %s",
-            args=(dummy_uri, "AIzaSyFakeDummyKeyForRedactionTest12345"),
+            msg="Attempting connection to %s with token %s",
+            args=(dummy_uri, synthetic_token),
             exc_info=None,
         )
         SecretRedactingFilter().filter(rec)
         self.assertNotIn(fake_user, rec.msg)
         self.assertNotIn(fake_pass, rec.msg)
-        self.assertNotIn("AIzaSyFakeDummyKeyForRedactionTest12345", rec.msg)
+        self.assertNotIn(synthetic_token, rec.msg)
         self.assertIn("***:***@", rec.msg)
         self.assertIn("[REDACTED_API_KEY]", rec.msg)
 
@@ -89,19 +91,37 @@ class TestProductionHardening(unittest.TestCase):
         self.assertFalse(probe.live_connected)
         self.assertNotEqual(probe.status, "HEALTHY")
 
-    def test_02_ai_endpoint_per_ip_rate_limiting_returns_429_and_retry_after(self) -> None:
+    def test_02_ai_endpoint_per_ip_rate_limiting_and_proxy_spoof_resistance(self) -> None:
         base = get_settings()
-        tight_settings = Settings(**{**base.model_dump(), "ai_rate_limit_per_minute": 2})
+        tight_settings = Settings(
+            **{
+                **base.model_dump(),
+                "ai_rate_limit_per_minute": 2,
+                "trusted_proxy_hops": 1,
+            }
+        )
 
         with patch("backend.app.core.rate_limit.get_settings", return_value=tight_settings):
             app = create_app()
             with TestClient(app) as client:
-                headers = {"X-Forwarded-For": "203.0.113.42"}
                 payload = {"question": "Summarize MRSA anomalies in Oman."}
 
-                r1 = client.post("/api/v1/ai/copilot", json=payload, headers=headers)
-                r2 = client.post("/api/v1/ai/copilot", json=payload, headers=headers)
-                r3 = client.post("/api/v1/ai/copilot", json=payload, headers=headers)
+                # Client attempts to spoof left-side X-Forwarded-For while Render appends real IP on the right
+                r1 = client.post(
+                    "/api/v1/ai/copilot",
+                    json=payload,
+                    headers={"X-Forwarded-For": "1.1.1.1, 203.0.113.42"},
+                )
+                r2 = client.post(
+                    "/api/v1/ai/copilot",
+                    json=payload,
+                    headers={"X-Forwarded-For": "8.8.8.8, 203.0.113.42"},
+                )
+                r3 = client.post(
+                    "/api/v1/ai/copilot",
+                    json=payload,
+                    headers={"X-Forwarded-For": "9.9.9.9, 203.0.113.42"},
+                )
 
                 self.assertEqual(r1.status_code, 200)
                 self.assertEqual(r2.status_code, 200)
@@ -109,11 +129,11 @@ class TestProductionHardening(unittest.TestCase):
                 self.assertIn("retry-after", r3.headers)
                 self.assertGreaterEqual(int(r3.headers["retry-after"]), 1)
 
-                # Different client IP should still be permitted independently
+                # Distinct real client IP (via edge header) is tracked independently
                 r_other = client.post(
                     "/api/v1/ai/copilot",
                     json=payload,
-                    headers={"X-Forwarded-For": "198.51.100.77"},
+                    headers={"CF-Connecting-IP": "198.51.100.77"},
                 )
                 self.assertEqual(r_other.status_code, 200)
 
@@ -122,7 +142,7 @@ class TestProductionHardening(unittest.TestCase):
         timeout_settings = Settings(
             **{
                 **base.model_dump(),
-                "gemini_api_key": SecretStr("AIzaSyDummyTimeoutTestKey1234567890"),
+                "gemini_api_key": SecretStr("TEST_ONLY_INVALID_PLACEHOLDER_KEY_000000"),
                 "gemini_probe_timeout_seconds": 2.0,
                 "gemini_request_timeout_seconds": 5.0,
             }

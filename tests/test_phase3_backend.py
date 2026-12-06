@@ -321,7 +321,7 @@ class TestPhase3FastApiBackend(unittest.TestCase):
 
     def test_09_mocked_live_google_genai_interactions_sdk_and_secret_safety(self) -> None:
         """Verify official google-genai Interactions API unary + streaming paths and zero secret leakage."""
-        fake_secret = "AIzaSyTestDummySecretKeyNotReal9876543210"
+        fake_secret = "TEST_ONLY_NON_GOOGLE_FAKE_KEY_9876543210"
         captured_calls: list[dict] = []
 
         class FakeDelta:

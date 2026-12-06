@@ -79,6 +79,7 @@ class Settings(BaseModel):
     gemini_request_timeout_seconds: float = Field(default=45.0, ge=5.0, le=180.0)
     gemini_probe_timeout_seconds: float = Field(default=10.0, ge=2.0, le=30.0)
     ai_rate_limit_per_minute: int = Field(default=20, ge=0, le=600)
+    trusted_proxy_hops: int = Field(default=1, ge=0, le=5)
 
     @field_validator("gemini_model")
     @classmethod
@@ -166,4 +167,5 @@ def get_settings() -> Settings:
         gemini_request_timeout_seconds=float(os.getenv("GEMINI_REQUEST_TIMEOUT_SECONDS", "45.0")),
         gemini_probe_timeout_seconds=float(os.getenv("GEMINI_PROBE_TIMEOUT_SECONDS", "10.0")),
         ai_rate_limit_per_minute=int(os.getenv("AI_RATE_LIMIT_PER_MINUTE", "20")),
+        trusted_proxy_hops=int(os.getenv("TRUSTED_PROXY_HOPS", "1")),
     )
