@@ -168,29 +168,42 @@ class GeminiIntelligenceService:
             },
         )
 
-    def _generation_config(self) -> dict[str, Any]:
+    def _generation_config(self, include_thinking: bool = True) -> dict[str, Any]:
         cfg: dict[str, Any] = {
             "max_output_tokens": self.settings.gemini_max_output_tokens,
-            "thinking_level": self.settings.gemini_thinking_level,
         }
+        if include_thinking and self.settings.gemini_thinking_level:
+            cfg["thinking_level"] = self.settings.gemini_thinking_level
         return cfg
 
     def _invoke_gemini_sync(self, prompt: str) -> str:
         """Invoke official google-genai SDK (Interactions API v1 primary)."""
         client = self._create_genai_client()
         model = self.settings.gemini_model
-        gen_cfg = self._generation_config()
         timeout_sec = self.settings.gemini_request_timeout_seconds
 
         if hasattr(client, "interactions"):
-            interaction = client.interactions.create(
-                model=model,
-                input=prompt,
-                system_instruction=GROUNDED_SYSTEM_INSTRUCTION,
-                generation_config=gen_cfg,
-                store=False,
-                timeout=timeout_sec,
-            )
+            try:
+                interaction = client.interactions.create(
+                    model=model,
+                    input=prompt,
+                    system_instruction=GROUNDED_SYSTEM_INSTRUCTION,
+                    generation_config=self._generation_config(include_thinking=True),
+                    store=False,
+                    timeout=timeout_sec,
+                )
+            except Exception as exc:
+                if "thinking" in str(exc).lower() and "400" in str(exc):
+                    interaction = client.interactions.create(
+                        model=model,
+                        input=prompt,
+                        system_instruction=GROUNDED_SYSTEM_INSTRUCTION,
+                        generation_config=self._generation_config(include_thinking=False),
+                        store=False,
+                        timeout=timeout_sec,
+                    )
+                else:
+                    raise
             text = getattr(interaction, "output_text", None)
             if text:
                 return str(text).strip()
@@ -214,19 +227,32 @@ class GeminiIntelligenceService:
         """Yield live text deltas from official google-genai SDK."""
         client = self._create_genai_client()
         model = self.settings.gemini_model
-        gen_cfg = self._generation_config()
         timeout_sec = self.settings.gemini_request_timeout_seconds
 
         if hasattr(client, "interactions"):
-            stream = client.interactions.create(
-                model=model,
-                input=prompt,
-                system_instruction=GROUNDED_SYSTEM_INSTRUCTION,
-                generation_config=gen_cfg,
-                store=False,
-                stream=True,
-                timeout=timeout_sec,
-            )
+            try:
+                stream = client.interactions.create(
+                    model=model,
+                    input=prompt,
+                    system_instruction=GROUNDED_SYSTEM_INSTRUCTION,
+                    generation_config=self._generation_config(include_thinking=True),
+                    store=False,
+                    stream=True,
+                    timeout=timeout_sec,
+                )
+            except Exception as exc:
+                if "thinking" in str(exc).lower() and "400" in str(exc):
+                    stream = client.interactions.create(
+                        model=model,
+                        input=prompt,
+                        system_instruction=GROUNDED_SYSTEM_INSTRUCTION,
+                        generation_config=self._generation_config(include_thinking=False),
+                        store=False,
+                        stream=True,
+                        timeout=timeout_sec,
+                    )
+                else:
+                    raise
             for event in stream:
                 if getattr(event, "event_type", None) == "step.delta":
                     delta = getattr(event, "delta", None)

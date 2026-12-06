@@ -74,7 +74,7 @@ class Settings(BaseModel):
     # Google Gemini API (official google-genai SDK)
     gemini_api_key: SecretStr = Field(default=SecretStr(""))
     gemini_model: str = Field(default="gemini-4-hydrogen")
-    gemini_thinking_level: Literal["minimal", "low", "medium", "high"] = Field(default="minimal")
+    gemini_thinking_level: Literal["minimal", "low", "medium", "high"] = Field(default="low")
     gemini_max_output_tokens: int = Field(default=1536, ge=128, le=8192)
     gemini_cache_ttl_seconds: int = Field(default=3600, ge=30, le=86400)
     gemini_request_timeout_seconds: float = Field(default=45.0, ge=5.0, le=180.0)
@@ -163,7 +163,7 @@ def get_settings() -> Settings:
         spark_master_webui_port=int(os.getenv("SPARK_MASTER_WEBUI_PORT", "8080")),
         gemini_api_key=SecretStr(os.getenv("GEMINI_API_KEY", "")),
         gemini_model=os.getenv("GEMINI_MODEL", "gemini-4-hydrogen"),
-        gemini_thinking_level=os.getenv("GEMINI_THINKING_LEVEL", "minimal").strip().lower(),  # type: ignore[arg-type]
+        gemini_thinking_level=os.getenv("GEMINI_THINKING_LEVEL", "low").strip().lower(),  # type: ignore[arg-type]
         gemini_max_output_tokens=int(os.getenv("GEMINI_MAX_OUTPUT_TOKENS", "1536")),
         gemini_cache_ttl_seconds=int(os.getenv("GEMINI_CACHE_TTL_SECONDS", "3600")),
         gemini_request_timeout_seconds=float(os.getenv("GEMINI_REQUEST_TIMEOUT_SECONDS", "45.0")),

@@ -29,7 +29,7 @@ services:
       - key: GEMINI_MODEL
         value: gemini-4-hydrogen
       - key: GEMINI_THINKING_LEVEL
-        value: minimal
+        value: low
       - key: GEMINI_API_KEY
         sync: false
       - key: GEMINI_REQUEST_TIMEOUT_SECONDS
