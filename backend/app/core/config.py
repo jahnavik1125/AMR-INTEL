@@ -73,8 +73,15 @@ class Settings(BaseModel):
 
     # Google Gemini API (official google-genai SDK)
     gemini_api_key: SecretStr = Field(default=SecretStr(""))
-    gemini_model: str = Field(default="gemini-4-hydrogen")
-    gemini_thinking_level: Literal["minimal", "low", "medium", "high"] = Field(default="low")
+    gemini_model: str = Field(default="gemini-3.5-flash-lite")
+    gemini_fallback_models: list[str] = Field(
+        default_factory=lambda: [
+            "gemini-3.1-flash-lite",
+            "gemini-3.6-flash",
+            "gemini-4-hydrogen",
+        ]
+    )
+    gemini_thinking_level: Literal["minimal", "low", "medium", "high"] = Field(default="minimal")
     gemini_max_output_tokens: int = Field(default=1536, ge=128, le=8192)
     gemini_cache_ttl_seconds: int = Field(default=3600, ge=30, le=86400)
     gemini_request_timeout_seconds: float = Field(default=45.0, ge=5.0, le=180.0)
@@ -86,9 +93,22 @@ class Settings(BaseModel):
     @classmethod
     def enforce_current_gemini_model(cls, value: str) -> str:
         clean = (value or "").strip()
-        if not clean or clean.startswith(DEPRECATED_GEMINI_PREFIXES):
+        if not clean:
+            return "gemini-3.5-flash-lite"
+        if clean.startswith(DEPRECATED_GEMINI_PREFIXES):
             return "gemini-4-hydrogen"
         return clean
+
+    @field_validator("gemini_fallback_models")
+    @classmethod
+    def sanitize_fallback_models(cls, value: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        for item in value or []:
+            m = (item or "").strip()
+            if not m or m.startswith(DEPRECATED_GEMINI_PREFIXES) or m in cleaned:
+                continue
+            cleaned.append(m)
+        return cleaned
 
     @property
     def has_gemini_api_key(self) -> bool:
@@ -162,8 +182,16 @@ def get_settings() -> Settings:
         spark_master_webui_host=os.getenv("SPARK_MASTER_WEBUI_HOST", "localhost"),
         spark_master_webui_port=int(os.getenv("SPARK_MASTER_WEBUI_PORT", "8080")),
         gemini_api_key=SecretStr(os.getenv("GEMINI_API_KEY", "")),
-        gemini_model=os.getenv("GEMINI_MODEL", "gemini-4-hydrogen"),
-        gemini_thinking_level=os.getenv("GEMINI_THINKING_LEVEL", "low").strip().lower(),  # type: ignore[arg-type]
+        gemini_model=os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite"),
+        gemini_fallback_models=[
+            m.strip()
+            for m in os.getenv(
+                "GEMINI_FALLBACK_MODELS",
+                "gemini-3.1-flash-lite,gemini-3.6-flash,gemini-4-hydrogen",
+            ).split(",")
+            if m.strip()
+        ],
+        gemini_thinking_level=os.getenv("GEMINI_THINKING_LEVEL", "minimal").strip().lower(),  # type: ignore[arg-type]
         gemini_max_output_tokens=int(os.getenv("GEMINI_MAX_OUTPUT_TOKENS", "1536")),
         gemini_cache_ttl_seconds=int(os.getenv("GEMINI_CACHE_TTL_SECONDS", "3600")),
         gemini_request_timeout_seconds=float(os.getenv("GEMINI_REQUEST_TIMEOUT_SECONDS", "45.0")),

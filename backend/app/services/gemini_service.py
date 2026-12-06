@@ -85,6 +85,8 @@ class GeminiIntelligenceService:
         self.pipeline = pipeline or PipelineService()
         self.mongo = mongo or MongoRepository()
         self._mem_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._model_cooldown_until: dict[str, float] = {}
+        self._model_cooldown_seconds: float = 120.0
 
     def _manifest_fingerprint(self) -> str:
         if self.settings.manifest_path.exists():
@@ -154,41 +156,60 @@ class GeminiIntelligenceService:
     # ------------------------------------------------------------------
     # Official google-genai SDK Invocations (Unary + Streaming)
     # ------------------------------------------------------------------
-    def _create_genai_client(self) -> Any:
+    def _candidate_models(self) -> list[str]:
+        """Return deduplicated configured Gemini models, prioritizing non-cooled-down models."""
+        ordered: list[str] = []
+        for m in [self.settings.gemini_model, *self.settings.gemini_fallback_models]:
+            clean = (m or "").strip()
+            if clean and clean not in ordered:
+                ordered.append(clean)
+        now = time.monotonic()
+        healthy = [m for m in ordered if self._model_cooldown_until.get(m, 0.0) <= now]
+        cooled = [m for m in ordered if m not in healthy]
+        return healthy + cooled
+
+    def _mark_model_cooldown(self, model: str) -> None:
+        self._model_cooldown_until[model] = time.monotonic() + self._model_cooldown_seconds
+
+    def _thinking_level_for_model(self, model: str) -> str | None:
+        level = (self.settings.gemini_thinking_level or "").strip().lower()
+        if not level:
+            return None
+        # Gemini 4 models & Gemini 3.8 Flash support low/medium/high (not minimal)
+        if level == "minimal" and (model.startswith("gemini-4-") or model.startswith("gemini-3.8-")):
+            return "low"
+        return level
+
+    def _create_genai_client(self, attempts: int = 1) -> Any:
         from google import genai
 
+        retry_opts: dict[str, Any] = {"attempts": max(1, attempts)}
+        if attempts > 1:
+            retry_opts["initial_delay"] = 0.5
+            retry_opts["max_delay"] = 2.0
         return genai.Client(
             api_key=self.settings.gemini_api_key.get_secret_value(),
-            http_options={
-                "retry_options": {
-                    "attempts": 2,
-                    "initial_delay": 0.5,
-                    "max_delay": 2.0,
-                }
-            },
+            http_options={"retry_options": retry_opts},
         )
 
-    def _generation_config(self, include_thinking: bool = True) -> dict[str, Any]:
+    def _generation_config(self, model: str, include_thinking: bool = True) -> dict[str, Any]:
         cfg: dict[str, Any] = {
             "max_output_tokens": self.settings.gemini_max_output_tokens,
         }
-        if include_thinking and self.settings.gemini_thinking_level:
-            cfg["thinking_level"] = self.settings.gemini_thinking_level
+        if include_thinking:
+            level = self._thinking_level_for_model(model)
+            if level:
+                cfg["thinking_level"] = level
         return cfg
 
-    def _invoke_gemini_sync(self, prompt: str) -> str:
-        """Invoke official google-genai SDK (Interactions API v1 primary)."""
-        client = self._create_genai_client()
-        model = self.settings.gemini_model
-        timeout_sec = self.settings.gemini_request_timeout_seconds
-
+    def _invoke_single_model_sync(self, client: Any, model: str, prompt: str, timeout_sec: float) -> str:
         if hasattr(client, "interactions"):
             try:
                 interaction = client.interactions.create(
                     model=model,
                     input=prompt,
                     system_instruction=GROUNDED_SYSTEM_INSTRUCTION,
-                    generation_config=self._generation_config(include_thinking=True),
+                    generation_config=self._generation_config(model, include_thinking=True),
                     store=False,
                     timeout=timeout_sec,
                 )
@@ -198,7 +219,7 @@ class GeminiIntelligenceService:
                         model=model,
                         input=prompt,
                         system_instruction=GROUNDED_SYSTEM_INSTRUCTION,
-                        generation_config=self._generation_config(include_thinking=False),
+                        generation_config=self._generation_config(model, include_thinking=False),
                         store=False,
                         timeout=timeout_sec,
                     )
@@ -207,7 +228,7 @@ class GeminiIntelligenceService:
             text = getattr(interaction, "output_text", None)
             if text:
                 return str(text).strip()
-            raise RuntimeError("Gemini Interactions API returned empty output_text.")
+            raise RuntimeError(f"Gemini Interactions API returned empty output_text for {model}.")
 
         # Compatibility path for older google-genai releases without .interactions
         resp = client.models.generate_content(
@@ -221,59 +242,128 @@ class GeminiIntelligenceService:
         text = getattr(resp, "text", None)
         if text:
             return str(text).strip()
-        raise RuntimeError("Gemini generate_content returned empty text.")
+        raise RuntimeError(f"Gemini generate_content returned empty text for {model}.")
+
+    def _invoke_gemini_sync(self, prompt: str) -> tuple[str, str]:
+        """Invoke official google-genai SDK with resilient multi-model failover."""
+        candidates = self._candidate_models()
+        # Use single-attempt SDK client when fallback models exist so 503/429 fail over fast
+        client = self._create_genai_client(attempts=1 if len(candidates) > 1 else 2)
+        deadline = time.monotonic() + self.settings.gemini_request_timeout_seconds
+        last_exc: Exception | None = None
+
+        for idx, model in enumerate(candidates):
+            remaining = deadline - time.monotonic()
+            if remaining <= 1.0:
+                break
+            has_more = idx < len(candidates) - 1
+            per_model_timeout = min(18.0, remaining) if has_more else remaining
+            try:
+                text = self._invoke_single_model_sync(client, model, prompt, per_model_timeout)
+                self._model_cooldown_until.pop(model, None)
+                return text, model
+            except Exception as exc:
+                last_exc = exc
+                ai_status, _svc_status, safe_reason = classify_gemini_exception(exc)
+                if ai_status == "GEMINI_AUTH_FAILED":
+                    raise
+                self._mark_model_cooldown(model)
+                if has_more:
+                    logger.warning(
+                        "Gemini model %s unavailable (%s); failing over to next candidate model",
+                        model,
+                        safe_reason,
+                    )
+
+        if last_exc is not None:
+            raise last_exc
+        raise TimeoutError("Gemini request budget exhausted across all candidate models.")
 
     def _iter_gemini_stream_sync(self, prompt: str):
-        """Yield live text deltas from official google-genai SDK."""
-        client = self._create_genai_client()
-        model = self.settings.gemini_model
-        timeout_sec = self.settings.gemini_request_timeout_seconds
+        """Yield (model_used, text_delta) tuples from official google-genai SDK with failover."""
+        candidates = self._candidate_models()
+        client = self._create_genai_client(attempts=1 if len(candidates) > 1 else 2)
+        deadline = time.monotonic() + self.settings.gemini_request_timeout_seconds
+        last_exc: Exception | None = None
 
-        if hasattr(client, "interactions"):
+        for idx, model in enumerate(candidates):
+            remaining = deadline - time.monotonic()
+            if remaining <= 1.0:
+                break
+            has_more = idx < len(candidates) - 1
+            per_model_timeout = min(18.0, remaining) if has_more else remaining
+            emitted_any = False
+
             try:
-                stream = client.interactions.create(
-                    model=model,
-                    input=prompt,
-                    system_instruction=GROUNDED_SYSTEM_INSTRUCTION,
-                    generation_config=self._generation_config(include_thinking=True),
-                    store=False,
-                    stream=True,
-                    timeout=timeout_sec,
-                )
-            except Exception as exc:
-                if "thinking" in str(exc).lower() and "400" in str(exc):
-                    stream = client.interactions.create(
-                        model=model,
-                        input=prompt,
-                        system_instruction=GROUNDED_SYSTEM_INSTRUCTION,
-                        generation_config=self._generation_config(include_thinking=False),
-                        store=False,
-                        stream=True,
-                        timeout=timeout_sec,
-                    )
+                if hasattr(client, "interactions"):
+                    try:
+                        stream = client.interactions.create(
+                            model=model,
+                            input=prompt,
+                            system_instruction=GROUNDED_SYSTEM_INSTRUCTION,
+                            generation_config=self._generation_config(model, include_thinking=True),
+                            store=False,
+                            stream=True,
+                            timeout=per_model_timeout,
+                        )
+                    except Exception as exc:
+                        if "thinking" in str(exc).lower() and "400" in str(exc):
+                            stream = client.interactions.create(
+                                model=model,
+                                input=prompt,
+                                system_instruction=GROUNDED_SYSTEM_INSTRUCTION,
+                                generation_config=self._generation_config(model, include_thinking=False),
+                                store=False,
+                                stream=True,
+                                timeout=per_model_timeout,
+                            )
+                        else:
+                            raise
+                    for event in stream:
+                        if getattr(event, "event_type", None) == "step.delta":
+                            delta = getattr(event, "delta", None)
+                            if getattr(delta, "type", None) == "text" and getattr(delta, "text", None):
+                                emitted_any = True
+                                yield model, str(delta.text)
                 else:
-                    raise
-            for event in stream:
-                if getattr(event, "event_type", None) == "step.delta":
-                    delta = getattr(event, "delta", None)
-                    if getattr(delta, "type", None) == "text" and getattr(delta, "text", None):
-                        yield str(delta.text)
-            return
+                    for chunk in client.models.generate_content_stream(
+                        model=model,
+                        contents=prompt,
+                        config={
+                            "system_instruction": GROUNDED_SYSTEM_INSTRUCTION,
+                            "max_output_tokens": self.settings.gemini_max_output_tokens,
+                        },
+                    ):
+                        if getattr(chunk, "text", None):
+                            emitted_any = True
+                            yield model, str(chunk.text)
 
-        for chunk in client.models.generate_content_stream(
-            model=model,
-            contents=prompt,
-            config={
-                "system_instruction": GROUNDED_SYSTEM_INSTRUCTION,
-                "max_output_tokens": self.settings.gemini_max_output_tokens,
-            },
-        ):
-            if getattr(chunk, "text", None):
-                yield str(chunk.text)
+                if emitted_any:
+                    self._model_cooldown_until.pop(model, None)
+                    return
+                raise RuntimeError(f"Gemini stream returned empty text for {model}.")
+            except Exception as exc:
+                last_exc = exc
+                if emitted_any:
+                    raise
+                ai_status, _svc_status, safe_reason = classify_gemini_exception(exc)
+                if ai_status == "GEMINI_AUTH_FAILED":
+                    raise
+                self._mark_model_cooldown(model)
+                if has_more:
+                    logger.warning(
+                        "Gemini stream model %s unavailable (%s); failing over to next candidate model",
+                        model,
+                        safe_reason,
+                    )
+
+        if last_exc is not None:
+            raise last_exc
+        raise TimeoutError("Gemini streaming budget exhausted across all candidate models.")
 
     def _stream_gemini_sync(self, prompt: str) -> list[str]:
         """Collect text deltas (compatibility helper)."""
-        return list(self._iter_gemini_stream_sync(prompt))
+        return [delta for _model, delta in self._iter_gemini_stream_sync(prompt)]
 
     async def _run_grounded_generation(
         self,
@@ -300,15 +390,20 @@ class GeminiIntelligenceService:
         ai_mode = "DETERMINISTIC_GROUNDED_FALLBACK"
         ai_connection_status = "GEMINI_NOT_CONFIGURED"
         gemini_invoked = False
+        model_used = self.settings.gemini_model
         notice: str | None = None
         content = fallback_markdown
 
         if self.settings.has_gemini_api_key:
             try:
-                content = await asyncio.wait_for(
+                result = await asyncio.wait_for(
                     asyncio.to_thread(self._invoke_gemini_sync, full_prompt),
                     timeout=self.settings.gemini_request_timeout_seconds,
                 )
+                if isinstance(result, tuple):
+                    content, model_used = result
+                else:
+                    content = str(result)
                 ai_mode = "GEMINI_LIVE"
                 ai_connection_status = "GEMINI_CONNECTED"
                 gemini_invoked = True
@@ -338,7 +433,7 @@ class GeminiIntelligenceService:
             ai_mode=ai_mode,  # type: ignore[arg-type]
             ai_connection_status=ai_connection_status,  # type: ignore[arg-type]
             gemini_invoked=gemini_invoked,
-            model_used=self.settings.gemini_model,
+            model_used=model_used,
             cache_hit=False,
             cache_key=cache_key,
             generated_at_utc=_utc_now_iso(),
@@ -727,6 +822,7 @@ class GeminiIntelligenceService:
         ai_mode = "DETERMINISTIC_GROUNDED_FALLBACK"
         ai_connection_status = "GEMINI_NOT_CONFIGURED"
         gemini_invoked = False
+        model_used = self.settings.gemini_model
         notice: str | None = None
         assembled: list[str] = []
 
@@ -736,9 +832,13 @@ class GeminiIntelligenceService:
 
             def _stream_worker() -> None:
                 try:
-                    for piece in self._iter_gemini_stream_sync(full_prompt):
+                    for item in self._iter_gemini_stream_sync(full_prompt):
+                        if isinstance(item, tuple):
+                            used_m, piece = item
+                        else:
+                            used_m, piece = self.settings.gemini_model, str(item)
                         if piece:
-                            loop.call_soon_threadsafe(queue.put_nowait, ("chunk", piece))
+                            loop.call_soon_threadsafe(queue.put_nowait, ("chunk", (used_m, piece)))
                     loop.call_soon_threadsafe(queue.put_nowait, ("end", None))
                 except Exception as exc:
                     loop.call_soon_threadsafe(queue.put_nowait, ("error", exc))
@@ -757,14 +857,16 @@ class GeminiIntelligenceService:
                     kind, payload = await asyncio.wait_for(queue.get(), timeout=remaining)
 
                     if kind == "chunk":
+                        used_m, piece = payload
                         if not emitted_metadata:
                             ai_mode = "GEMINI_LIVE"
                             ai_connection_status = "GEMINI_CONNECTED"
                             gemini_invoked = True
+                            model_used = str(used_m)
                             emitted_metadata = True
-                            yield f"data: {json.dumps({'type': 'metadata', 'ai_mode': ai_mode, 'ai_connection_status': ai_connection_status, 'gemini_invoked': True, 'cache_hit': False, 'model_used': self.settings.gemini_model, 'cache_key': cache_key, 'notice': None})}\n\n"
-                        assembled.append(str(payload))
-                        yield f"data: {json.dumps({'type': 'chunk', 'text': str(payload)})}\n\n"
+                            yield f"data: {json.dumps({'type': 'metadata', 'ai_mode': ai_mode, 'ai_connection_status': ai_connection_status, 'gemini_invoked': True, 'cache_hit': False, 'model_used': model_used, 'cache_key': cache_key, 'notice': None})}\n\n"
+                        assembled.append(str(piece))
+                        yield f"data: {json.dumps({'type': 'chunk', 'text': str(piece)})}\n\n"
                     elif kind == "error":
                         raise payload
                     elif kind == "end":
@@ -788,7 +890,7 @@ class GeminiIntelligenceService:
                     ai_connection_status = "GEMINI_API_ERROR"
                     notice = "Gemini stream returned empty text; streamed deterministic local fallback."
                 fallback_chunks = [part + "\n" for part in fallback_markdown.splitlines()]
-                yield f"data: {json.dumps({'type': 'metadata', 'ai_mode': ai_mode, 'ai_connection_status': ai_connection_status, 'gemini_invoked': False, 'cache_hit': False, 'model_used': self.settings.gemini_model, 'cache_key': cache_key, 'notice': notice})}\n\n"
+                yield f"data: {json.dumps({'type': 'metadata', 'ai_mode': ai_mode, 'ai_connection_status': ai_connection_status, 'gemini_invoked': False, 'cache_hit': False, 'model_used': model_used, 'cache_key': cache_key, 'notice': notice})}\n\n"
                 for piece in fallback_chunks:
                     assembled.append(piece)
                     yield f"data: {json.dumps({'type': 'chunk', 'text': piece})}\n\n"
@@ -797,7 +899,7 @@ class GeminiIntelligenceService:
             ai_connection_status = "GEMINI_NOT_CONFIGURED"
             notice = "GEMINI_API_KEY not configured in .env; streamed deterministic local fallback."
             fallback_chunks = [part + "\n" for part in fallback_markdown.splitlines()]
-            yield f"data: {json.dumps({'type': 'metadata', 'ai_mode': ai_mode, 'ai_connection_status': ai_connection_status, 'gemini_invoked': False, 'cache_hit': False, 'model_used': self.settings.gemini_model, 'cache_key': cache_key, 'notice': notice})}\n\n"
+            yield f"data: {json.dumps({'type': 'metadata', 'ai_mode': ai_mode, 'ai_connection_status': ai_connection_status, 'gemini_invoked': False, 'cache_hit': False, 'model_used': model_used, 'cache_key': cache_key, 'notice': notice})}\n\n"
             for piece in fallback_chunks:
                 assembled.append(piece)
                 yield f"data: {json.dumps({'type': 'chunk', 'text': piece})}\n\n"
@@ -809,7 +911,7 @@ class GeminiIntelligenceService:
             ai_mode=ai_mode,  # type: ignore[arg-type]
             ai_connection_status=ai_connection_status,  # type: ignore[arg-type]
             gemini_invoked=gemini_invoked,
-            model_used=self.settings.gemini_model,
+            model_used=model_used,
             cache_hit=False,
             cache_key=cache_key,
             generated_at_utc=_utc_now_iso(),

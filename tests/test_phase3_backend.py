@@ -388,13 +388,13 @@ class TestPhase3FastApiBackend(unittest.TestCase):
             self.assertEqual(res.ai_mode, "GEMINI_LIVE")
             self.assertEqual(res.ai_connection_status, "GEMINI_CONNECTED")
             self.assertTrue(res.gemini_invoked)
-            self.assertEqual(res.model_used, "gemini-4-hydrogen")
+            self.assertEqual(res.model_used, live_settings.gemini_model)
             self.assertIn("Grounded Gemini 4 Hydrogen", res.content_markdown)
             # Ensure API key never appears anywhere in serialized response
             self.assertNotIn(fake_secret, json.dumps(res.model_dump()))
             # Ensure prompt sent to Gemini includes verified data tags
             self.assertIn("<VERIFIED_SURVEILLANCE_DATA>", captured_calls[0]["input"])
-            self.assertEqual(captured_calls[0]["model"], "gemini-4-hydrogen")
+            self.assertEqual(captured_calls[0]["model"], live_settings.gemini_model)
 
             # Verify streaming path
             async def _collect_stream() -> str:

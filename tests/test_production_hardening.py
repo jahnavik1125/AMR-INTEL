@@ -238,6 +238,71 @@ class TestProductionHardening(unittest.TestCase):
                 self.assertIn("no-cache", resp.headers.get("cache-control", ""))
                 self.assertEqual(resp.headers.get("x-accel-buffering"), "no")
 
+    def test_06_gemini_multimodel_failover_and_thinking_level_compatibility(self) -> None:
+        import types
+
+        base = get_settings()
+        failover_settings = Settings(
+            **{
+                **base.model_dump(),
+                "gemini_api_key": SecretStr("TEST_ONLY_INVALID_PLACEHOLDER_KEY_000000"),
+                "gemini_model": "gemini-4-hydrogen",
+                "gemini_fallback_models": ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
+                "gemini_thinking_level": "minimal",
+                "gemini_request_timeout_seconds": 30.0,
+            }
+        )
+        iso_db = DatabaseManager(failover_settings)
+        iso_mongo = MongoRepository(iso_db)
+        iso_cass = CassandraRepository(iso_db)
+        svc = GeminiIntelligenceService(
+            settings=failover_settings,
+            analytics=AnalyticsService(mongo_repo=iso_mongo, cass_repo=iso_cass),
+            alerts=AlertService(mongo_repo=iso_mongo, cass_repo=iso_cass),
+            pipeline=PipelineService(settings=failover_settings, mongo_repo=iso_mongo, cass_repo=iso_cass),
+            mongo=iso_mongo,
+        )
+
+        # Verify model-aware thinking level mapping (gemini-4-* cannot use 'minimal')
+        self.assertEqual(svc._thinking_level_for_model("gemini-4-hydrogen"), "low")
+        self.assertEqual(svc._thinking_level_for_model("gemini-3.5-flash-lite"), "minimal")
+
+        attempted: list[tuple[str, str | None]] = []
+
+        class FakeInteractions:
+            def create(self, **kwargs):
+                m = kwargs["model"]
+                tl = (kwargs.get("generation_config") or {}).get("thinking_level")
+                attempted.append((m, tl))
+                if m == "gemini-4-hydrogen":
+                    raise RuntimeError("503 UNAVAILABLE: model overloaded")
+                return types.SimpleNamespace(output_text=f"Live verified answer from {m}.")
+
+        class FakeClient:
+            def __init__(self) -> None:
+                self.interactions = FakeInteractions()
+
+        with patch.object(svc, "_create_genai_client", return_value=FakeClient()):
+            res = asyncio.run(
+                svc.generate_briefing(
+                    BriefingRequest(
+                        source_domain="WHO_GHO_INDICATOR",
+                        indicator_code="AMR_INFECT_MRSA",
+                        force_refresh=True,
+                    )
+                )
+            )
+            self.assertEqual(res.ai_mode, "GEMINI_LIVE")
+            self.assertEqual(res.ai_connection_status, "GEMINI_CONNECTED")
+            self.assertTrue(res.gemini_invoked)
+            self.assertEqual(res.model_used, "gemini-3.5-flash-lite")
+            self.assertEqual(
+                attempted,
+                [("gemini-4-hydrogen", "low"), ("gemini-3.5-flash-lite", "minimal")],
+            )
+            # Subsequent candidate ordering demotes cooled-down primary model
+            self.assertEqual(svc._candidate_models()[0], "gemini-3.5-flash-lite")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
