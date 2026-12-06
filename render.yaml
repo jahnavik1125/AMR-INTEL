@@ -51,10 +51,7 @@ services:
     staticPublishPath: dist
     envVars:
       - key: VITE_API_BASE_URL
-        fromService:
-          type: web
-          name: amr-intel-api
-          property: host
+        value: https://amr-intel-api.onrender.com/api/v1
     routes:
       - type: rewrite
         source: /*

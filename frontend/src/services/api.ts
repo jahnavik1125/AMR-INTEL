@@ -18,20 +18,30 @@ import type {
   TriageStatus,
 } from "../types/api";
 
-function normalizeApiBase(raw: string | undefined): string {
+export function normalizeApiBase(raw: string | undefined): string {
   const trimmed = (raw || "").trim().replace(/\/+$/, "");
   if (!trimmed) return "/api/v1";
-  const withScheme =
-    trimmed.startsWith("/") || /^https?:\/\//i.test(trimmed)
-      ? trimmed
-      : `https://${trimmed}`;
-  return withScheme.endsWith("/api/v1") ? withScheme : `${withScheme}/api/v1`;
+  if (trimmed.startsWith("/")) {
+    return trimmed.endsWith("/api/v1") ? trimmed : `${trimmed}/api/v1`;
+  }
+
+  let candidate = trimmed;
+  // Guard against Render Blueprint `fromService.property: host` injecting bare internal service names (e.g. "amr-intel-api")
+  if (!/^https?:\/\//i.test(candidate)) {
+    const bareHost = candidate.split("/")[0].split(":")[0];
+    if (bareHost && !bareHost.includes(".") && bareHost.toLowerCase() !== "localhost") {
+      candidate = `${bareHost}.onrender.com`;
+    }
+    candidate = `https://${candidate}`;
+  }
+
+  return candidate.endsWith("/api/v1") ? candidate : `${candidate}/api/v1`;
 }
 
 const API_BASE = normalizeApiBase(import.meta.env.VITE_API_BASE_URL);
-const DEFAULT_TIMEOUT_MS = 25_000;
+const DEFAULT_TIMEOUT_MS = 45_000;
 const AI_TIMEOUT_MS = 60_000;
-const STREAM_CONNECT_TIMEOUT_MS = 35_000;
+const STREAM_CONNECT_TIMEOUT_MS = 45_000;
 
 function buildQuery(params: Record<string, string | number | undefined | null>): string {
   const sp = new URLSearchParams();

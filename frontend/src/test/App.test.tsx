@@ -294,4 +294,22 @@ describe("AMR-INTEL Phase 4 Frontend", () => {
     await expect(api.getHealth()).rejects.toThrow(/timed out/i);
     expect(capturedSignal).toBeInstanceOf(AbortSignal);
   });
+
+  it("normalizes VITE_API_BASE_URL cleanly across relative, full HTTPS, and bare Render service hostnames", async () => {
+    const { normalizeApiBase } = await import("../services/api");
+    expect(normalizeApiBase(undefined)).toBe("/api/v1");
+    expect(normalizeApiBase("")).toBe("/api/v1");
+    expect(normalizeApiBase("https://amr-intel-api.onrender.com")).toBe(
+      "https://amr-intel-api.onrender.com/api/v1"
+    );
+    expect(normalizeApiBase("https://amr-intel-api.onrender.com/api/v1/")).toBe(
+      "https://amr-intel-api.onrender.com/api/v1"
+    );
+    expect(normalizeApiBase("amr-intel-api.onrender.com")).toBe(
+      "https://amr-intel-api.onrender.com/api/v1"
+    );
+    expect(normalizeApiBase("amr-intel-api")).toBe(
+      "https://amr-intel-api.onrender.com/api/v1"
+    );
+  });
 });
