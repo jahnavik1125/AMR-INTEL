@@ -279,4 +279,19 @@ describe("AMR-INTEL Phase 4 Frontend", () => {
     expect(screen.getByLabelText("Gemini AMR Copilot Drawer")).toBeInTheDocument();
     expect(screen.getByText(/Backend-Grounded • Zero Fabricated Metrics/i)).toBeInTheDocument();
   });
+
+  it("attaches AbortController signal and surfaces clean error on API timeout", async () => {
+    const { api } = await import("../services/api");
+    let capturedSignal: AbortSignal | undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        capturedSignal = init?.signal ?? undefined;
+        throw new DOMException("The operation was aborted.", "AbortError");
+      })
+    );
+
+    await expect(api.getHealth()).rejects.toThrow(/timed out/i);
+    expect(capturedSignal).toBeInstanceOf(AbortSignal);
+  });
 });

@@ -235,10 +235,20 @@ class GeminiIntelligenceService:
 
         if self.settings.has_gemini_api_key:
             try:
-                content = await asyncio.to_thread(self._invoke_gemini_sync, full_prompt)
+                content = await asyncio.wait_for(
+                    asyncio.to_thread(self._invoke_gemini_sync, full_prompt),
+                    timeout=self.settings.gemini_request_timeout_seconds,
+                )
                 ai_mode = "GEMINI_LIVE"
                 ai_connection_status = "GEMINI_CONNECTED"
                 gemini_invoked = True
+            except asyncio.TimeoutError:
+                ai_connection_status = "GEMINI_API_ERROR"
+                logger.warning("Gemini invocation timed out for %s", feature)
+                notice = (
+                    f"Gemini API timed out after {self.settings.gemini_request_timeout_seconds:.0f}s; "
+                    "returning deterministic local fallback strictly derived from verified backend analytics."
+                )
             except Exception as exc:
                 ai_connection_status, _svc_status, safe_reason = classify_gemini_exception(exc)
                 logger.warning("Gemini invocation fallback for %s (%s)", feature, ai_connection_status)
@@ -652,11 +662,21 @@ class GeminiIntelligenceService:
 
         if self.settings.has_gemini_api_key:
             try:
-                chunks = await asyncio.to_thread(self._stream_gemini_sync, full_prompt)
+                chunks = await asyncio.wait_for(
+                    asyncio.to_thread(self._stream_gemini_sync, full_prompt),
+                    timeout=self.settings.gemini_request_timeout_seconds,
+                )
                 if chunks:
                     ai_mode = "GEMINI_LIVE"
                     ai_connection_status = "GEMINI_CONNECTED"
                     gemini_invoked = True
+            except asyncio.TimeoutError:
+                ai_connection_status = "GEMINI_API_ERROR"
+                logger.warning("Gemini streaming timed out for %s", feature)
+                notice = (
+                    f"Gemini streaming timed out after {self.settings.gemini_request_timeout_seconds:.0f}s; "
+                    "streamed deterministic local fallback."
+                )
             except Exception as exc:
                 ai_connection_status, _svc_status, safe_reason = classify_gemini_exception(exc)
                 logger.warning("Gemini streaming fallback for %s (%s)", feature, ai_connection_status)

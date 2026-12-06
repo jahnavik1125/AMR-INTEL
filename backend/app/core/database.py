@@ -18,7 +18,7 @@ from typing import Any
 import httpx
 
 from backend.app.core.config import Settings, get_settings
-from backend.app.core.logging import configure_logging
+from backend.app.core.logging import configure_logging, redact_uri_credentials
 
 logger = configure_logging()
 
@@ -104,6 +104,7 @@ class DatabaseManager:
             self.cassandra_live = False
 
     async def _connect_mongodb(self) -> None:
+        client: Any = None
         try:
             from motor.motor_asyncio import AsyncIOMotorClient
 
@@ -112,6 +113,8 @@ class DatabaseManager:
                     self.mongo_client.close()
                 except Exception:
                     pass
+                self.mongo_client = None
+                self.mongo_db = None
 
             client = AsyncIOMotorClient(
                 self.settings.mongo_uri,
@@ -122,11 +125,20 @@ class DatabaseManager:
             self.mongo_client = client
             self.mongo_db = client[self.settings.mongo_db_name]
             self.mongo_live = True
-            logger.info("MongoDB connected live at %s/%s", self.settings.mongo_uri, self.settings.mongo_db_name)
+            logger.info(
+                "MongoDB connected live at %s/%s",
+                redact_uri_credentials(self.settings.mongo_uri),
+                self.settings.mongo_db_name,
+            )
         except ImportError:
             self.mongo_live = False
             logger.info("motor driver not installed; MongoDB repository using local mirror fallback.")
         except Exception as exc:
+            if client is not None:
+                try:
+                    client.close()
+                except Exception:
+                    pass
             self.mongo_live = False
             logger.info("MongoDB unreachable (%s); repository using local mirror fallback.", type(exc).__name__)
 
@@ -179,6 +191,7 @@ class DatabaseManager:
         mirror_dir = self.settings.local_stores_dir / "mongodb_mirror"
         mirror_ready = (mirror_dir / "country_surveillance_profiles.json").exists()
         has_driver = importlib.util.find_spec("motor") is not None
+        safe_mongo_uri = redact_uri_credentials(self.settings.mongo_uri) or "mongodb://[redacted]"
 
         if not self.mongo_live and has_driver:
             await self._connect_mongodb()
@@ -197,14 +210,14 @@ class DatabaseManager:
                         f"Live MongoDB connected ({self.settings.mongo_db_name}, "
                         f"{len(collections)} collections)"
                     ),
-                    endpoint=self.settings.mongo_uri,
+                    endpoint=safe_mongo_uri,
                 )
             except Exception as exc:
                 self.mongo_live = False
                 err = f"MongoDB ping failed ({type(exc).__name__})"
         else:
             err = (
-                f"MongoDB unreachable at {self.settings.mongo_uri}"
+                f"MongoDB unreachable at {safe_mongo_uri}"
                 if has_driver
                 else "motor driver not installed locally; MongoDB server not connected"
             )
@@ -217,7 +230,7 @@ class DatabaseManager:
                 fallback_active=True,
                 latency_ms=round((time.perf_counter() - t0) * 1000, 2),
                 detail=f"{err}. Serving verified Phase 2 local JSON document mirror.",
-                endpoint=self.settings.mongo_uri,
+                endpoint=safe_mongo_uri,
             )
         return ServiceProbeResult(
             service="mongodb",
@@ -226,7 +239,7 @@ class DatabaseManager:
             fallback_active=False,
             latency_ms=round((time.perf_counter() - t0) * 1000, 2),
             detail=err,
-            endpoint=self.settings.mongo_uri,
+            endpoint=safe_mongo_uri,
         )
 
     async def probe_cassandra(self) -> ServiceProbeResult:
@@ -497,7 +510,10 @@ class DatabaseManager:
             return str(getattr(model_info, "name", self.settings.gemini_model))
 
         try:
-            verified_name = await asyncio.to_thread(_live_verify_model)
+            verified_name = await asyncio.wait_for(
+                asyncio.to_thread(_live_verify_model),
+                timeout=self.settings.gemini_probe_timeout_seconds,
+            )
             res = ServiceProbeResult(
                 service="gemini",
                 status="HEALTHY",
@@ -507,6 +523,20 @@ class DatabaseManager:
                 detail=f"Live authenticated Gemini API verification succeeded ({verified_name})",
                 endpoint=endpoint,
                 ai_connection_status="GEMINI_CONNECTED",
+            )
+        except asyncio.TimeoutError:
+            res = ServiceProbeResult(
+                service="gemini",
+                status="CONNECTION_ERROR",
+                live_connected=False,
+                fallback_active=True,
+                latency_ms=round((time.perf_counter() - t0) * 1000, 2),
+                detail=(
+                    f"Gemini probe timed out after {self.settings.gemini_probe_timeout_seconds:.0f}s. "
+                    "Deterministic local fallback active."
+                ),
+                endpoint=endpoint,
+                ai_connection_status="GEMINI_API_ERROR",
             )
         except Exception as exc:
             ai_status, svc_status, safe_err = classify_gemini_exception(exc)

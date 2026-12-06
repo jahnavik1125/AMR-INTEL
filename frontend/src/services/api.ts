@@ -29,6 +29,9 @@ function normalizeApiBase(raw: string | undefined): string {
 }
 
 const API_BASE = normalizeApiBase(import.meta.env.VITE_API_BASE_URL);
+const DEFAULT_TIMEOUT_MS = 25_000;
+const AI_TIMEOUT_MS = 60_000;
+const STREAM_CONNECT_TIMEOUT_MS = 35_000;
 
 function buildQuery(params: Record<string, string | number | undefined | null>): string {
   const sp = new URLSearchParams();
@@ -41,14 +44,33 @@ function buildQuery(params: Record<string, string | number | undefined | null>):
   return qs ? `?${qs}` : "";
 }
 
-async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    headers: {
-      "Content-Type": "application/json",
-      ...(init?.headers || {}),
-    },
-  });
+async function requestJson<T>(
+  path: string,
+  init?: RequestInit & { timeoutMs?: number }
+): Promise<T> {
+  const { timeoutMs = DEFAULT_TIMEOUT_MS, ...fetchInit } = init || {};
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}${path}`, {
+      ...fetchInit,
+      signal: fetchInit.signal ?? controller.signal,
+      headers: {
+        "Content-Type": "application/json",
+        ...(fetchInit.headers || {}),
+      },
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      throw new Error(`Request timed out after ${Math.round(timeoutMs / 1000)}s. Please retry.`);
+    }
+    throw err;
+  } finally {
+    window.clearTimeout(timer);
+  }
+
   if (!res.ok) {
     let msg = `API request failed (${res.status})`;
     try {
@@ -73,13 +95,37 @@ async function streamSsePost(
   body: Record<string, unknown>,
   handlers: StreamHandlers
 ): Promise<void> {
-  const res = await fetch(`${API_BASE}${path}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
+  const controller = new AbortController();
+  const connectTimer = window.setTimeout(() => controller.abort(), STREAM_CONNECT_TIMEOUT_MS);
+
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}${path}`, {
+      method: "POST",
+      signal: controller.signal,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      throw new Error(
+        `Streaming connection timed out after ${Math.round(STREAM_CONNECT_TIMEOUT_MS / 1000)}s. Please retry.`
+      );
+    }
+    throw err;
+  } finally {
+    window.clearTimeout(connectTimer);
+  }
+
   if (!res.ok || !res.body) {
-    throw new Error(`Streaming request failed (${res.status})`);
+    let msg = `Streaming request failed (${res.status})`;
+    try {
+      const errBody = await res.json();
+      msg = errBody?.detail || errBody?.error || msg;
+    } catch {
+      // keep default
+    }
+    throw new Error(msg);
   }
 
   const reader = res.body.getReader();
@@ -204,6 +250,7 @@ export const api = {
     requestJson<GroundedAiResponse>("/ai/briefing", {
       method: "POST",
       body: JSON.stringify(payload),
+      timeoutMs: AI_TIMEOUT_MS,
     }),
 
   streamBriefing: (
@@ -227,12 +274,14 @@ export const api = {
     requestJson<GroundedAiResponse>("/ai/explain-trend", {
       method: "POST",
       body: JSON.stringify(payload),
+      timeoutMs: AI_TIMEOUT_MS,
     }),
 
   explainAlert: (alertId: string, forceRefresh = false) =>
     requestJson<GroundedAiResponse>("/ai/explain-alert", {
       method: "POST",
       body: JSON.stringify({ alert_id: alertId, force_refresh: forceRefresh }),
+      timeoutMs: AI_TIMEOUT_MS,
     }),
 
   askCopilot: (payload: {
@@ -243,6 +292,7 @@ export const api = {
     requestJson<GroundedAiResponse>("/ai/copilot", {
       method: "POST",
       body: JSON.stringify(payload),
+      timeoutMs: AI_TIMEOUT_MS,
     }),
 
   streamCopilot: (
@@ -258,6 +308,7 @@ export const api = {
     requestJson<GroundedAiResponse>("/ai/executive-report", {
       method: "POST",
       body: JSON.stringify(payload),
+      timeoutMs: AI_TIMEOUT_MS,
     }),
 
   listCachedBriefings: (limit = 20) =>

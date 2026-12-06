@@ -1,0 +1,220 @@
+"""
+AMR-INTEL — Production Hardening Verification Suite
+
+Validates:
+  1. MongoDB URI credential redaction across /api/v1/health, error details, and application logs
+     using a dummy URI containing a fake username and password.
+  2. Per-IP AI endpoint rate limiting returning HTTP 429 + Retry-After header.
+  3. Bounded Gemini probe & generation timeouts with honest fallback behavior.
+  4. Restrictive CORS policy (allow_credentials=False, approved origins allowed, rogue domains blocked).
+  5. SSE anti-buffering headers (Cache-Control, X-Accel-Buffering: no) on AI streaming endpoints.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import sys
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+from pydantic import SecretStr
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from backend.app.core.config import Settings, get_settings
+from backend.app.core.database import DatabaseManager
+from backend.app.core.logging import SecretRedactingFilter, redact_sensitive_text, redact_uri_credentials
+from backend.app.core.rate_limit import ai_rate_limiter
+from backend.app.main import create_app
+from backend.app.repositories.cassandra_repo import CassandraRepository
+from backend.app.repositories.mongo_repo import MongoRepository
+from backend.app.schemas.ai import BriefingRequest
+from backend.app.services.alert_service import AlertService
+from backend.app.services.analytics_service import AnalyticsService
+from backend.app.services.gemini_service import GeminiIntelligenceService
+from backend.app.services.pipeline_service import PipelineService
+
+
+class TestProductionHardening(unittest.TestCase):
+    def setUp(self) -> None:
+        ai_rate_limiter.reset()
+
+    def tearDown(self) -> None:
+        ai_rate_limiter.reset()
+
+    def test_01_mongodb_uri_credential_redaction_in_health_and_logs(self) -> None:
+        fake_user = "amr_dummy_user"
+        fake_pass = "FakeSecretPass987!"
+        dummy_uri = f"mongodb+srv://{fake_user}:{fake_pass}@cluster0.example.mongodb.net/amr_intel?retryWrites=true"
+
+        # 1. Direct helper & log filter verification
+        redacted_uri = redact_uri_credentials(dummy_uri)
+        self.assertIsNotNone(redacted_uri)
+        self.assertNotIn(fake_user, redacted_uri or "")
+        self.assertNotIn(fake_pass, redacted_uri or "")
+        self.assertIn("mongodb+srv://***:***@cluster0.example.mongodb.net/amr_intel", redacted_uri or "")
+
+        rec = logging.LogRecord(
+            name="amr_intel",
+            level=logging.INFO,
+            pathname=__file__,
+            lineno=1,
+            msg="Attempting connection to %s with key %s",
+            args=(dummy_uri, "AIzaSyFakeDummyKeyForRedactionTest12345"),
+            exc_info=None,
+        )
+        SecretRedactingFilter().filter(rec)
+        self.assertNotIn(fake_user, rec.msg)
+        self.assertNotIn(fake_pass, rec.msg)
+        self.assertNotIn("AIzaSyFakeDummyKeyForRedactionTest12345", rec.msg)
+        self.assertIn("***:***@", rec.msg)
+        self.assertIn("[REDACTED_API_KEY]", rec.msg)
+
+        # 2. Live DatabaseManager.probe_mongodb() verification with unreachable dummy URI
+        base = get_settings()
+        dummy_settings = Settings(**{**base.model_dump(), "mongo_uri": dummy_uri})
+        db = DatabaseManager(dummy_settings)
+        probe = asyncio.run(db.probe_mongodb())
+        serialized = json.dumps(probe.__dict__)
+        self.assertNotIn(fake_user, serialized)
+        self.assertNotIn(fake_pass, serialized)
+        self.assertIn("mongodb+srv://***:***@cluster0.example.mongodb.net", probe.endpoint or "")
+        self.assertFalse(probe.live_connected)
+        self.assertNotEqual(probe.status, "HEALTHY")
+
+    def test_02_ai_endpoint_per_ip_rate_limiting_returns_429_and_retry_after(self) -> None:
+        base = get_settings()
+        tight_settings = Settings(**{**base.model_dump(), "ai_rate_limit_per_minute": 2})
+
+        with patch("backend.app.core.rate_limit.get_settings", return_value=tight_settings):
+            app = create_app()
+            with TestClient(app) as client:
+                headers = {"X-Forwarded-For": "203.0.113.42"}
+                payload = {"question": "Summarize MRSA anomalies in Oman."}
+
+                r1 = client.post("/api/v1/ai/copilot", json=payload, headers=headers)
+                r2 = client.post("/api/v1/ai/copilot", json=payload, headers=headers)
+                r3 = client.post("/api/v1/ai/copilot", json=payload, headers=headers)
+
+                self.assertEqual(r1.status_code, 200)
+                self.assertEqual(r2.status_code, 200)
+                self.assertEqual(r3.status_code, 429)
+                self.assertIn("retry-after", r3.headers)
+                self.assertGreaterEqual(int(r3.headers["retry-after"]), 1)
+
+                # Different client IP should still be permitted independently
+                r_other = client.post(
+                    "/api/v1/ai/copilot",
+                    json=payload,
+                    headers={"X-Forwarded-For": "198.51.100.77"},
+                )
+                self.assertEqual(r_other.status_code, 200)
+
+    def test_03_bounded_gemini_probe_and_generation_timeouts(self) -> None:
+        base = get_settings()
+        timeout_settings = Settings(
+            **{
+                **base.model_dump(),
+                "gemini_api_key": SecretStr("AIzaSyDummyTimeoutTestKey1234567890"),
+                "gemini_probe_timeout_seconds": 2.0,
+                "gemini_request_timeout_seconds": 5.0,
+            }
+        )
+
+        # 1. Verify probe timeout returns honest CONNECTION_ERROR / GEMINI_API_ERROR
+        db = DatabaseManager(timeout_settings)
+        with patch("backend.app.core.database.asyncio.wait_for", side_effect=asyncio.TimeoutError()):
+            probe = asyncio.run(db.probe_gemini(force_live_check=True))
+            self.assertEqual(probe.status, "CONNECTION_ERROR")
+            self.assertEqual(probe.ai_connection_status, "GEMINI_API_ERROR")
+            self.assertFalse(probe.live_connected)
+            self.assertIn("timed out", probe.detail.lower())
+
+        # 2. Verify unary Gemini generation timeout degrades safely to deterministic grounded fallback
+        iso_db = DatabaseManager(timeout_settings)
+        iso_mongo = MongoRepository(iso_db)
+        iso_cass = CassandraRepository(iso_db)
+        svc = GeminiIntelligenceService(
+            settings=timeout_settings,
+            analytics=AnalyticsService(mongo_repo=iso_mongo, cass_repo=iso_cass),
+            alerts=AlertService(mongo_repo=iso_mongo, cass_repo=iso_cass),
+            pipeline=PipelineService(settings=timeout_settings, mongo_repo=iso_mongo, cass_repo=iso_cass),
+            mongo=iso_mongo,
+        )
+
+        with patch("backend.app.services.gemini_service.asyncio.wait_for", side_effect=asyncio.TimeoutError()):
+            res = asyncio.run(
+                svc.generate_briefing(
+                    BriefingRequest(
+                        source_domain="WHO_GHO_INDICATOR",
+                        indicator_code="AMR_INFECT_MRSA",
+                        force_refresh=True,
+                    )
+                )
+            )
+            self.assertEqual(res.ai_mode, "DETERMINISTIC_GROUNDED_FALLBACK")
+            self.assertEqual(res.ai_connection_status, "GEMINI_API_ERROR")
+            self.assertFalse(res.gemini_invoked)
+            self.assertIn("timed out", (res.notice or "").lower())
+
+    def test_04_restrictive_cors_and_no_credentials(self) -> None:
+        base = get_settings()
+        prod_cors = Settings(
+            **{
+                **base.model_dump(),
+                "cors_origins": ["http://localhost:5173"],
+                "cors_origin_regex": r"^https://amr-intel(-[a-z0-9-]+)?\.(onrender\.com|vercel\.app|netlify\.app)$",
+            }
+        )
+
+        with patch("backend.app.main.get_settings", return_value=prod_cors):
+            app = create_app()
+            with TestClient(app) as client:
+                # Approved Render frontend domain
+                ok_resp = client.options(
+                    "/api/v1/health",
+                    headers={
+                        "Origin": "https://amr-intel-web.onrender.com",
+                        "Access-Control-Request-Method": "GET",
+                    },
+                )
+                self.assertEqual(ok_resp.status_code, 200)
+                self.assertEqual(
+                    ok_resp.headers.get("access-control-allow-origin"),
+                    "https://amr-intel-web.onrender.com",
+                )
+                self.assertIsNone(ok_resp.headers.get("access-control-allow-credentials"))
+
+                # Unauthorized third-party Render/Vercel domain MUST be rejected
+                evil_resp = client.options(
+                    "/api/v1/health",
+                    headers={
+                        "Origin": "https://evil-third-party.onrender.com",
+                        "Access-Control-Request-Method": "GET",
+                    },
+                )
+                self.assertIsNone(evil_resp.headers.get("access-control-allow-origin"))
+
+    def test_05_sse_anti_buffering_headers(self) -> None:
+        app = create_app()
+        with TestClient(app) as client:
+            with client.stream(
+                "POST",
+                "/api/v1/ai/copilot/stream",
+                json={"question": "Summarize Oman MRSA surveillance."},
+            ) as resp:
+                self.assertEqual(resp.status_code, 200)
+                self.assertIn("text/event-stream", resp.headers.get("content-type", ""))
+                self.assertIn("no-cache", resp.headers.get("cache-control", ""))
+                self.assertEqual(resp.headers.get("x-accel-buffering"), "no")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

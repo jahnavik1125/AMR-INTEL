@@ -76,6 +76,9 @@ class Settings(BaseModel):
     gemini_model: str = Field(default="gemini-4-hydrogen")
     gemini_max_output_tokens: int = Field(default=1536, ge=128, le=8192)
     gemini_cache_ttl_seconds: int = Field(default=3600, ge=30, le=86400)
+    gemini_request_timeout_seconds: float = Field(default=45.0, ge=5.0, le=180.0)
+    gemini_probe_timeout_seconds: float = Field(default=10.0, ge=2.0, le=30.0)
+    ai_rate_limit_per_minute: int = Field(default=20, ge=0, le=600)
 
     @field_validator("gemini_model")
     @classmethod
@@ -160,4 +163,7 @@ def get_settings() -> Settings:
         gemini_model=os.getenv("GEMINI_MODEL", "gemini-4-hydrogen"),
         gemini_max_output_tokens=int(os.getenv("GEMINI_MAX_OUTPUT_TOKENS", "1536")),
         gemini_cache_ttl_seconds=int(os.getenv("GEMINI_CACHE_TTL_SECONDS", "3600")),
+        gemini_request_timeout_seconds=float(os.getenv("GEMINI_REQUEST_TIMEOUT_SECONDS", "45.0")),
+        gemini_probe_timeout_seconds=float(os.getenv("GEMINI_PROBE_TIMEOUT_SECONDS", "10.0")),
+        ai_rate_limit_per_minute=int(os.getenv("AI_RATE_LIMIT_PER_MINUTE", "20")),
     )

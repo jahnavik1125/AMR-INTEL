@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
 
+from backend.app.core.rate_limit import require_ai_rate_limit
 from backend.app.repositories.mongo_repo import MongoRepository
 from backend.app.schemas.ai import (
     AlertExplanationRequest,
@@ -20,10 +21,17 @@ from backend.app.services.gemini_service import GeminiIntelligenceService
 
 router = APIRouter(prefix="/ai", tags=["Gemini AI Intelligence"])
 
+SSE_HEADERS = {
+    "Cache-Control": "no-cache, no-transform",
+    "Connection": "keep-alive",
+    "X-Accel-Buffering": "no",
+}
+
 
 @router.post(
     "/briefing",
     response_model=GroundedAiResponse,
+    dependencies=[Depends(require_ai_rate_limit)],
     summary="Generate a grounded surveillance briefing (cached by filter scope & manifest hash)",
 )
 async def create_briefing(req: BriefingRequest) -> GroundedAiResponse:
@@ -32,6 +40,7 @@ async def create_briefing(req: BriefingRequest) -> GroundedAiResponse:
 
 @router.post(
     "/briefing/stream",
+    dependencies=[Depends(require_ai_rate_limit)],
     summary="Stream a grounded surveillance briefing via Server-Sent Events (SSE)",
 )
 async def stream_briefing(req: BriefingRequest) -> StreamingResponse:
@@ -45,12 +54,13 @@ async def stream_briefing(req: BriefingRequest) -> StreamingResponse:
         fallback_markdown=fallback,
         force_refresh=req.force_refresh,
     )
-    return StreamingResponse(gen, media_type="text/event-stream")
+    return StreamingResponse(gen, media_type="text/event-stream", headers=SSE_HEADERS)
 
 
 @router.post(
     "/explain-trend",
     response_model=GroundedAiResponse,
+    dependencies=[Depends(require_ai_rate_limit)],
     summary="Explain verified Spark SQL antimicrobial resistance trends",
 )
 async def explain_trend(req: TrendExplanationRequest) -> GroundedAiResponse:
@@ -60,6 +70,7 @@ async def explain_trend(req: TrendExplanationRequest) -> GroundedAiResponse:
 @router.post(
     "/explain-alert",
     response_model=GroundedAiResponse,
+    dependencies=[Depends(require_ai_rate_limit)],
     summary="Explain an early warning alert, AMR Risk Index decomposition & WHO AWaRe actions",
 )
 async def explain_alert(req: AlertExplanationRequest) -> GroundedAiResponse:
@@ -75,6 +86,7 @@ async def explain_alert(req: AlertExplanationRequest) -> GroundedAiResponse:
 @router.post(
     "/copilot",
     response_model=GroundedAiResponse,
+    dependencies=[Depends(require_ai_rate_limit)],
     summary="Natural-language AMR Copilot grounded dynamically in verified backend analytics",
 )
 async def ask_copilot(req: CopilotRequest) -> GroundedAiResponse:
@@ -83,6 +95,7 @@ async def ask_copilot(req: CopilotRequest) -> GroundedAiResponse:
 
 @router.post(
     "/copilot/stream",
+    dependencies=[Depends(require_ai_rate_limit)],
     summary="Stream AMR Copilot response via Server-Sent Events (SSE)",
 )
 async def stream_copilot(req: CopilotRequest) -> StreamingResponse:
@@ -96,12 +109,13 @@ async def stream_copilot(req: CopilotRequest) -> StreamingResponse:
         fallback_markdown=fallback,
         force_refresh=req.force_refresh,
     )
-    return StreamingResponse(gen, media_type="text/event-stream")
+    return StreamingResponse(gen, media_type="text/event-stream", headers=SSE_HEADERS)
 
 
 @router.post(
     "/executive-report",
     response_model=GroundedAiResponse,
+    dependencies=[Depends(require_ai_rate_limit)],
     summary="Generate an audience-tailored executive AMR surveillance report",
 )
 async def create_executive_report(req: ExecutiveReportRequest) -> GroundedAiResponse:

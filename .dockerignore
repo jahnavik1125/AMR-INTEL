@@ -1,0 +1,46 @@
+# Version control & secrets (never enter Docker build context)
+.git
+.gitignore
+.env
+.env.*
+*.pem
+*.key
+credentials.json
+*secret*.json
+
+# Python caches & virtual environments
+**/__pycache__
+**/*.py[cod]
+.venv
+venv
+env
+.pytest_cache
+.mypy_cache
+.ruff_cache
+
+# Frontend build artifacts & dependencies
+frontend/node_modules
+frontend/dist
+frontend/.vite
+**/*.tsbuildinfo
+npm-debug.log*
+
+# Local Big Data runtime mirrors & raw WHO downloads (fetched cleanly via build arg or volume mount)
+.local_data
+spark-warehouse
+metastore_db
+data/raw/who_gho_sdg3d2
+data/raw/who_glass_lab/*.csv
+data/raw/who_glass_lab/*.jsonl
+data/raw/who_glass_lab/*.xlsx
+data/raw/who_reference/*.xlsx
+data/raw/who_reference/who_aware_2023.json
+
+# OS / IDE / temp files
+.DS_Store
+Thumbs.db
+.vscode
+.idea
+*.log
+*.tmp
+tmp

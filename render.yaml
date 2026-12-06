@@ -1,5 +1,13 @@
-# AMR-INTEL — Render Blueprint (Cloud FastAPI Backend + Optional Static Frontend)
+# AMR-INTEL — Render Blueprint (Cloud FastAPI Backend + Static React Frontend)
 # Deploy via Render Dashboard -> New -> Blueprint -> Connect https://github.com/jahnavik1125/AMR-INTEL
+#
+# Notes:
+# - amr-intel-api runs on Render Free (512 MB RAM) with verified WHO datasets pre-baked
+#   during Docker build (PREBUILD_WHO_DATA=1) so cold starts bind $PORT in <2s.
+# - MongoDB, Cassandra, HDFS, and Spark are NOT deployed inside Render Free; the API
+#   honestly reports LOCAL_FALLBACK unless you configure external managed URIs (e.g.
+#   free MongoDB Atlas M0 via MONGO_URI).
+# - Set GEMINI_API_KEY in Render Dashboard (sync: false) to enable live Gemini AI.
 
 services:
   - type: web
@@ -16,14 +24,22 @@ services:
         value: local
       - key: STORAGE_MODE
         value: local
+      - key: UVICORN_WORKERS
+        value: "1"
       - key: GEMINI_MODEL
         value: gemini-4-hydrogen
       - key: GEMINI_API_KEY
         sync: false
+      - key: GEMINI_REQUEST_TIMEOUT_SECONDS
+        value: "45"
+      - key: GEMINI_PROBE_TIMEOUT_SECONDS
+        value: "10"
+      - key: AI_RATE_LIMIT_PER_MINUTE
+        value: "20"
       - key: CORS_ORIGINS
         value: http://localhost:5173,http://127.0.0.1:5173
       - key: CORS_ORIGIN_REGEX
-        value: ^https://.*\.(vercel\.app|netlify\.app|onrender\.com)$
+        value: ^https://amr-intel(-[a-z0-9-]+)?\.(onrender\.com|vercel\.app|netlify\.app)$
 
   - type: web
     name: amr-intel-web

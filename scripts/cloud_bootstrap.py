@@ -46,6 +46,7 @@ def main() -> int:
     ensure_verified_data()
     port = os.getenv("PORT", os.getenv("BACKEND_PORT", "8000"))
     host = os.getenv("BACKEND_HOST", "0.0.0.0")
+    workers = os.getenv("UVICORN_WORKERS", "1")
     cmd = [
         sys.executable,
         "-m",
@@ -55,8 +56,10 @@ def main() -> int:
         host,
         "--port",
         str(port),
+        "--workers",
+        str(workers),
     ]
-    print(f"[AMR-INTEL Bootstrap] Starting FastAPI on {host}:{port}", flush=True)
+    print(f"[AMR-INTEL Bootstrap] Starting FastAPI on {host}:{port} (workers={workers})", flush=True)
     os.execvp(cmd[0], cmd)
     return 0
 
