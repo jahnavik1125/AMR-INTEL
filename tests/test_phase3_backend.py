@@ -73,6 +73,10 @@ class TestPhase3FastApiBackend(unittest.TestCase):
         self.assertEqual(r.status_code, 200)
         body = r.json()
         self.assertEqual(body["api_status"], "HEALTHY")
+        self.assertIn(
+            body["ai_connection_status"],
+            ("GEMINI_CONNECTED", "GEMINI_NOT_CONFIGURED", "GEMINI_AUTH_FAILED", "GEMINI_API_ERROR", "LOCAL_FALLBACK"),
+        )
         self.assertEqual(set(body["services"].keys()), {"mongodb", "cassandra", "hdfs", "spark", "gemini"})
 
         # Verify honest reporting: when services are not live-connected, they must NOT be marked HEALTHY
@@ -349,9 +353,25 @@ class TestPhase3FastApiBackend(unittest.TestCase):
                 self.api_key = api_key
                 self.interactions = FakeInteractions()
 
+        from backend.app.core.database import DatabaseManager
+        from backend.app.repositories.cassandra_repo import CassandraRepository
+        from backend.app.repositories.mongo_repo import MongoRepository
+        from backend.app.services.alert_service import AlertService
+        from backend.app.services.analytics_service import AnalyticsService
+        from backend.app.services.pipeline_service import PipelineService
+
         base = get_settings()
         live_settings = Settings(**{**base.model_dump(), "gemini_api_key": SecretStr(fake_secret)})
-        svc = GeminiIntelligenceService(settings=live_settings)
+        iso_db = DatabaseManager(live_settings)
+        iso_mongo = MongoRepository(iso_db)
+        iso_cass = CassandraRepository(iso_db)
+        svc = GeminiIntelligenceService(
+            settings=live_settings,
+            analytics=AnalyticsService(mongo_repo=iso_mongo, cass_repo=iso_cass),
+            alerts=AlertService(mongo_repo=iso_mongo, cass_repo=iso_cass),
+            pipeline=PipelineService(settings=live_settings, mongo_repo=iso_mongo, cass_repo=iso_cass),
+            mongo=iso_mongo,
+        )
 
         with patch.object(svc, "_create_genai_client", return_value=FakeClient(fake_secret)):
             import asyncio
@@ -366,6 +386,7 @@ class TestPhase3FastApiBackend(unittest.TestCase):
                 )
             )
             self.assertEqual(res.ai_mode, "GEMINI_LIVE")
+            self.assertEqual(res.ai_connection_status, "GEMINI_CONNECTED")
             self.assertTrue(res.gemini_invoked)
             self.assertEqual(res.model_used, "gemini-4-hydrogen")
             self.assertIn("Grounded Gemini 4 Hydrogen", res.content_markdown)

@@ -6,6 +6,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from backend.app.schemas.health import AiConnectionStatus
+
 
 class BriefingRequest(BaseModel):
     source_domain: Literal["WHO_GHO_INDICATOR", "WHO_GHO_GASP_PAIRED"] = "WHO_GHO_INDICATOR"
@@ -49,6 +51,7 @@ class ExecutiveReportRequest(BaseModel):
 class GroundedAiResponse(BaseModel):
     feature: str
     ai_mode: Literal["GEMINI_LIVE", "DETERMINISTIC_GROUNDED_FALLBACK"]
+    ai_connection_status: AiConnectionStatus = "LOCAL_FALLBACK"
     gemini_invoked: bool
     model_used: str
     cache_hit: bool

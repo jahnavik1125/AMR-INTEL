@@ -20,6 +20,7 @@ import sqlite3
 import sys
 import time
 import uuid
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +44,8 @@ from database.mongodb.seed_catalogs import seed_catalogs
 def _clean_val(v: Any) -> Any:
     if v is None:
         return None
+    if isinstance(v, Decimal):
+        return float(v)
     if isinstance(v, float) and pd.isna(v):
         return None
     if pd.isna(v):
@@ -50,6 +53,14 @@ def _clean_val(v: Any) -> Any:
     if hasattr(v, "item"):
         return v.item()
     return v
+
+
+def _opt_int(v: Any) -> int | None:
+    return None if v is None else int(v)
+
+
+def _opt_float(v: Any) -> float | None:
+    return None if v is None else float(v)
 
 
 def _df_to_clean_records(df: pd.DataFrame) -> list[dict[str, Any]]:
@@ -357,9 +368,9 @@ def persist_to_cassandra(
                         r["indicator_code"], int(r["year"]), r["country_code"], r["source_domain"],
                         r["indicator_name"], r["country_name"], r["who_region_code"],
                         r["who_region_name"], r["specimen_type"], r["pathogen"], r["antibiotic"],
-                        float(r["resistance_pct"]), r.get("prev_year"), r.get("prev_resistance_pct"),
-                        r.get("annualized_yoy_delta_pp"), r.get("rolling_3yr_avg_pct"),
-                        r.get("regional_percentile_rank"), False, r["denominator_status"],
+                        float(r["resistance_pct"]), _opt_int(r.get("prev_year")), _opt_float(r.get("prev_resistance_pct")),
+                        _opt_float(r.get("annualized_yoy_delta_pp")), _opt_float(r.get("rolling_3yr_avg_pct")),
+                        _opt_float(r.get("regional_percentile_rank")), False, r["denominator_status"],
                         r["bppl_priority_tier"], r["aware_category"], r["who_publication_date"],
                     ),
                 )
@@ -385,8 +396,8 @@ def persist_to_cassandra(
                         r["country_name"], r["who_region_code"], r["who_region_name"],
                         r["specimen_type"], int(r["n_tested"]), int(r["n_resistant"]),
                         float(r["resistance_pct"]), float(r["wilson_ci95_low_pct"]),
-                        float(r["wilson_ci95_high_pct"]), r.get("annualized_yoy_delta_pp"),
-                        r.get("rolling_3yr_weighted_pct"), r.get("regional_percentile_rank"),
+                        float(r["wilson_ci95_high_pct"]), _opt_float(r.get("annualized_yoy_delta_pp")),
+                        _opt_float(r.get("rolling_3yr_weighted_pct")), _opt_float(r.get("regional_percentile_rank")),
                         True, r["denominator_source"], r["denominator_status"],
                         r["bppl_priority_tier"], r["aware_category"], r["who_publication_date"],
                     ),
@@ -415,16 +426,42 @@ def persist_to_cassandra(
                         r["indicator_code"], r["country_code"], r["country_name"],
                         r["who_region_code"], r["who_region_name"], r["specimen_type"],
                         r["pathogen"], r["antibiotic"], int(r["latest_year"]), int(r["history_years"]),
-                        float(r["latest_resistance_pct"]), r.get("historical_mean_pct"),
-                        r.get("historical_std_pct"), r.get("trend_slope_pp_per_yr"),
-                        r.get("anomaly_z_score"), float(r["subscore_burden_b"]),
+                        float(r["latest_resistance_pct"]), _opt_float(r.get("historical_mean_pct")),
+                        _opt_float(r.get("historical_std_pct")), _opt_float(r.get("trend_slope_pp_per_yr")),
+                        _opt_float(r.get("anomaly_z_score")), float(r["subscore_burden_b"]),
                         float(r["subscore_trend_t"]), float(r["subscore_anomaly_a"]),
                         float(r["subscore_criticality_c"]), r["confidence_tier"],
-                        bool(r["has_isolate_denominator"]), r.get("n_tested_latest"),
+                        bool(r["has_isolate_denominator"]), _opt_int(r.get("n_tested_latest")),
                         r["denominator_status"], r["bppl_priority_tier"], r["aware_category"],
                         r["trigger_summary"], r["who_publication_date"], r["detected_at_utc"],
                     ),
                 )
+
+            session.execute(
+                """
+                INSERT INTO pipeline_job_metrics (
+                    pipeline_stage, run_timestamp, run_id, execution_mode,
+                    records_processed, duration_ms, status, details_json
+                ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
+                """,
+                (
+                    "dual_sink_cassandra_export",
+                    utc_now_iso(),
+                    run_id,
+                    "CASSANDRA_LIVE",
+                    len(sdg_rows) + len(gasp_rows) + len(glass_rows) + len(alert_rows),
+                    round((time.perf_counter() - t0) * 1000, 2),
+                    "SUCCESS",
+                    json.dumps(
+                        {
+                            "gho_indicator_timeseries": len(sdg_rows),
+                            "gasp_surveillance_timeseries": len(gasp_rows),
+                            "glass_lab_timeseries": len(glass_rows),
+                            "early_warning_alerts_by_severity": len(alert_rows),
+                        }
+                    ),
+                ),
+            )
             live_written = True
         finally:
             cluster.shutdown()

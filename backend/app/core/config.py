@@ -48,6 +48,7 @@ class Settings(BaseModel):
     cors_origins: list[str] = Field(
         default_factory=lambda: ["http://localhost:5173", "http://127.0.0.1:5173"]
     )
+    cors_origin_regex: str | None = None
     log_level: str = "INFO"
 
     # MongoDB
@@ -141,6 +142,7 @@ def get_settings() -> Settings:
         backend_host=os.getenv("BACKEND_HOST", "0.0.0.0"),
         backend_port=int(os.getenv("BACKEND_PORT", "8000")),
         cors_origins=cors_list,
+        cors_origin_regex=(os.getenv("CORS_ORIGIN_REGEX", "").strip() or None),
         log_level=os.getenv("LOG_LEVEL", "INFO"),
         mongo_uri=os.getenv("MONGO_URI", "mongodb://localhost:27017"),
         mongo_db_name=os.getenv("MONGO_DB_NAME", "amr_intel"),

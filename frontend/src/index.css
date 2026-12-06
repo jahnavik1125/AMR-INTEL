@@ -1,0 +1,215 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  /* Light Clinical Mode Tokens */
+  :root {
+    --bg-canvas: 242 246 252;
+    --bg-surface: 255 255 255;
+    --bg-elevated: 234 241 250;
+    --text-primary: 15 23 42;
+    --text-muted: 71 85 105;
+    --border-subtle: 203 213 225;
+    --accent-primary: 2 132 199;
+    --accent-bio: 5 150 105;
+    --grid-dot: rgba(15, 23, 42, 0.055);
+    --orb-cyan: rgba(2, 132, 199, 0.09);
+    --orb-bio: rgba(5, 150, 105, 0.08);
+    --card-specular: rgba(255, 255, 255, 0.9);
+  }
+
+  /* Dark Clinical Command Center (Default Theme) */
+  .dark {
+    --bg-canvas: 6 10 19;
+    --bg-surface: 12 19 34;
+    --bg-elevated: 18 29 50;
+    --text-primary: 241 245 249;
+    --text-muted: 148 163 184;
+    --border-subtle: 32 45 68;
+    --accent-primary: 34 211 238;
+    --accent-bio: 16 185 129;
+    --grid-dot: rgba(148, 163, 184, 0.075);
+    --orb-cyan: rgba(34, 211, 238, 0.09);
+    --orb-bio: rgba(16, 185, 129, 0.075);
+    --card-specular: rgba(255, 255, 255, 0.06);
+  }
+
+  html {
+    scroll-behavior: smooth;
+  }
+
+  body {
+    background-color: rgb(var(--bg-canvas));
+    color: rgb(var(--text-primary));
+    background-image:
+      radial-gradient(900px circle at 12% -5%, var(--orb-cyan), transparent 55%),
+      radial-gradient(750px circle at 92% 8%, var(--orb-bio), transparent 52%),
+      radial-gradient(var(--grid-dot) 1px, transparent 1px);
+    background-size: 100% 100%, 100% 100%, 24px 24px;
+    background-attachment: fixed;
+    transition: background-color 240ms ease, color 240ms ease;
+  }
+}
+
+@keyframes ambientDrift {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.7;
+  }
+  50% {
+    transform: translate3d(24px, -14px, 0) scale(1.06);
+    opacity: 1;
+  }
+}
+
+@keyframes typingPulse {
+  0%, 80%, 100% {
+    transform: scale(0.75);
+    opacity: 0.35;
+  }
+  40% {
+    transform: scale(1.15);
+    opacity: 1;
+  }
+}
+
+@keyframes ctaShimmer {
+  0% {
+    transform: translateX(-130%) skewX(-20deg);
+  }
+  100% {
+    transform: translateX(260%) skewX(-20deg);
+  }
+}
+
+@keyframes dataStreamFall {
+  0% {
+    transform: translateY(-100%);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.55;
+  }
+  80% {
+    opacity: 0.55;
+  }
+  100% {
+    transform: translateY(100vh);
+    opacity: 0;
+  }
+}
+
+@keyframes slowOrbit {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@layer utilities {
+  .clinical-card {
+    background: linear-gradient(
+      165deg,
+      rgb(var(--bg-surface) / 0.92) 0%,
+      rgb(var(--bg-surface) / 0.78) 100%
+    );
+    backdrop-filter: blur(14px);
+    border: 1px solid rgb(var(--border-subtle) / 0.85);
+    box-shadow:
+      inset 0 1px 0 var(--card-specular),
+      0 10px 30px -14px rgba(2, 6, 23, 0.45);
+  }
+
+  .clinical-card-interactive {
+    transition: border-color 200ms ease, box-shadow 220ms ease, transform 200ms ease;
+  }
+
+  .clinical-card-interactive:hover {
+    border-color: rgb(var(--accent-primary) / 0.48);
+    box-shadow:
+      inset 0 1px 0 var(--card-specular),
+      0 14px 36px -14px rgb(var(--accent-primary) / 0.25);
+  }
+
+  .clinical-gradient-text {
+    background: linear-gradient(
+      110deg,
+      rgb(var(--accent-primary)) 0%,
+      rgb(var(--accent-bio)) 55%,
+      rgb(var(--accent-primary)) 100%
+    );
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+  }
+
+  .landing-grid-bg {
+    background-image:
+      linear-gradient(to right, rgba(56, 189, 248, 0.06) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(56, 189, 248, 0.06) 1px, transparent 1px);
+    background-size: 56px 56px;
+  }
+
+  .landing-grid-bg-light {
+    background-image:
+      linear-gradient(to right, rgba(2, 132, 199, 0.075) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(2, 132, 199, 0.075) 1px, transparent 1px);
+    background-size: 56px 56px;
+  }
+
+  .ambient-orb {
+    animation: ambientDrift 14s ease-in-out infinite;
+  }
+
+  .typing-dot {
+    animation: typingPulse 1.2s ease-in-out infinite;
+  }
+
+  .cta-shimmer-bar {
+    animation: ctaShimmer 3.6s ease-in-out infinite;
+  }
+
+  .data-stream-line {
+    animation: dataStreamFall 9s linear infinite;
+  }
+
+  .orbit-ring-slow {
+    animation: slowOrbit 42s linear infinite;
+  }
+
+  .orbit-ring-reverse {
+    animation: slowOrbit 58s linear infinite reverse;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ambient-orb,
+  .typing-dot,
+  .cta-shimmer-bar,
+  .data-stream-line,
+  .orbit-ring-slow,
+  .orbit-ring-reverse {
+    animation: none !important;
+  }
+  * {
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Custom subtle scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgb(var(--border-subtle));
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgb(var(--text-muted) / 0.6);
+}

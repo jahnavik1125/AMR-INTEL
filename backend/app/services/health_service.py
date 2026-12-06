@@ -35,11 +35,12 @@ class HealthService:
                 latency_ms=p.latency_ms,
                 endpoint=p.endpoint,
                 detail=p.detail,
+                ai_connection_status=p.ai_connection_status,  # type: ignore[arg-type]
             )
             services[p.service] = item
             if p.status == "HEALTHY":
                 live_count += 1
-            elif p.status == "UNAVAILABLE":
+            elif p.status in ("UNAVAILABLE", "CONNECTION_ERROR", "AUTHENTICATION_ERROR"):
                 any_hard_unavailable = True
 
         if live_count == len(probes):
@@ -49,8 +50,16 @@ class HealthService:
         else:
             overall = "DEGRADED_LOCAL_FALLBACK"
 
+        gemini_probe = services.get("gemini")
+        ai_conn_status = (
+            gemini_probe.ai_connection_status
+            if gemini_probe and gemini_probe.ai_connection_status
+            else "GEMINI_NOT_CONFIGURED"
+        )
+
         return SystemHealthResponse(
             overall_status=overall,  # type: ignore[arg-type]
+            ai_connection_status=ai_conn_status,  # type: ignore[arg-type]
             execution_mode=self.db.settings.execution_mode,
             storage_mode=self.db.settings.storage_mode,
             checked_at_utc=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),

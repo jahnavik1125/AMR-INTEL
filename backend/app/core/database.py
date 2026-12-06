@@ -1,9 +1,9 @@
 """
-AMR-INTEL — Async Connection & Live Service Probe Manager (Phase 3)
+AMR-INTEL — Async Connection & Live Service Probe Manager (Phase 3 / Live Infra)
 
 Manages MongoDB (motor) and Cassandra (cassandra-driver) lifecycles with clean
-local-mode fallbacks while ALWAYS reporting actual connectivity in health probes.
-Never simulates healthy distributed services.
+local-mode fallbacks while ALWAYS reporting actual application-level connectivity
+in health probes. Never simulates healthy distributed services.
 """
 
 from __future__ import annotations
@@ -26,12 +26,42 @@ logger = configure_logging()
 @dataclass
 class ServiceProbeResult:
     service: str
-    status: str  # HEALTHY | LOCAL_FALLBACK | UNAVAILABLE | NOT_CONFIGURED
+    # HEALTHY | STARTING | LOCAL_FALLBACK | NOT_CONFIGURED | CONNECTION_ERROR | AUTHENTICATION_ERROR | UNAVAILABLE
+    status: str
     live_connected: bool
     fallback_active: bool
     latency_ms: float | None
     detail: str
     endpoint: str | None = None
+    ai_connection_status: str | None = None
+
+
+def classify_gemini_exception(exc: Exception) -> tuple[str, str, str]:
+    """
+    Classify a real google-genai exception without ever leaking secrets.
+    Returns (ai_connection_status, service_status, safe_detail).
+    """
+    msg = str(exc)
+    lower = msg.lower()
+    code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
+    if (
+        code in (401, 403)
+        or "api_key_invalid" in lower
+        or "api key not valid" in lower
+        or "permission_denied" in lower
+        or "unauthenticated" in lower
+        or "unauthorized" in lower
+    ):
+        return (
+            "GEMINI_AUTH_FAILED",
+            "AUTHENTICATION_ERROR",
+            f"Gemini authentication failed ({type(exc).__name__})",
+        )
+    return (
+        "GEMINI_API_ERROR",
+        "CONNECTION_ERROR",
+        f"Gemini API connection error ({type(exc).__name__})",
+    )
 
 
 class DatabaseManager:
@@ -46,6 +76,8 @@ class DatabaseManager:
         self.cassandra_cluster: Any = None
         self.cassandra_session: Any = None
         self.cassandra_live: bool = False
+        self._cassandra_last_error: str | None = None
+        self._gemini_probe_cache: tuple[float, ServiceProbeResult] | None = None
 
     async def connect(self) -> None:
         """Attempt non-blocking startup connections to MongoDB and Cassandra."""
@@ -74,6 +106,12 @@ class DatabaseManager:
     async def _connect_mongodb(self) -> None:
         try:
             from motor.motor_asyncio import AsyncIOMotorClient
+
+            if self.mongo_client is not None:
+                try:
+                    self.mongo_client.close()
+                except Exception:
+                    pass
 
             client = AsyncIOMotorClient(
                 self.settings.mongo_uri,
@@ -105,10 +143,19 @@ class DatabaseManager:
             return cluster, session
 
         try:
+            if self.cassandra_cluster is not None:
+                try:
+                    await asyncio.to_thread(self.cassandra_cluster.shutdown)
+                except Exception:
+                    pass
+                self.cassandra_cluster = None
+                self.cassandra_session = None
+
             cluster, session = await asyncio.to_thread(_try_connect)
             self.cassandra_cluster = cluster
             self.cassandra_session = session
             self.cassandra_live = True
+            self._cassandra_last_error = None
             logger.info(
                 "Cassandra connected live at %s:%s (keyspace=%s)",
                 self.settings.cassandra_hosts,
@@ -117,36 +164,45 @@ class DatabaseManager:
             )
         except ImportError:
             self.cassandra_live = False
+            self._cassandra_last_error = "driver_missing"
             logger.info("cassandra-driver not installed; Cassandra repository using local SQLite mirror.")
         except Exception as exc:
             self.cassandra_live = False
+            self._cassandra_last_error = f"{type(exc).__name__}: {exc}"
             logger.info("Cassandra unreachable (%s); repository using local SQLite mirror.", type(exc).__name__)
 
     # ------------------------------------------------------------------
-    # Real, Bounded-Timeout Live Health Probes (Never Simulated)
+    # Real, Bounded-Timeout Application-Level Live Health Probes
     # ------------------------------------------------------------------
     async def probe_mongodb(self) -> ServiceProbeResult:
         t0 = time.perf_counter()
         mirror_dir = self.settings.local_stores_dir / "mongodb_mirror"
         mirror_ready = (mirror_dir / "country_surveillance_profiles.json").exists()
+        has_driver = importlib.util.find_spec("motor") is not None
 
-        if self.mongo_live and self.mongo_client is not None:
+        if not self.mongo_live and has_driver:
+            await self._connect_mongodb()
+
+        if self.mongo_live and self.mongo_client is not None and self.mongo_db is not None:
             try:
                 await self.mongo_client.admin.command("ping")
+                collections = await self.mongo_db.list_collection_names()
                 return ServiceProbeResult(
                     service="mongodb",
                     status="HEALTHY",
                     live_connected=True,
                     fallback_active=False,
                     latency_ms=round((time.perf_counter() - t0) * 1000, 2),
-                    detail=f"Live MongoDB ping succeeded ({self.settings.mongo_db_name})",
+                    detail=(
+                        f"Live MongoDB connected ({self.settings.mongo_db_name}, "
+                        f"{len(collections)} collections)"
+                    ),
                     endpoint=self.settings.mongo_uri,
                 )
             except Exception as exc:
                 self.mongo_live = False
                 err = f"MongoDB ping failed ({type(exc).__name__})"
         else:
-            has_driver = importlib.util.find_spec("motor") is not None
             err = (
                 f"MongoDB unreachable at {self.settings.mongo_uri}"
                 if has_driver
@@ -165,7 +221,7 @@ class DatabaseManager:
             )
         return ServiceProbeResult(
             service="mongodb",
-            status="UNAVAILABLE",
+            status="CONNECTION_ERROR",
             live_connected=False,
             fallback_active=False,
             latency_ms=round((time.perf_counter() - t0) * 1000, 2),
@@ -178,31 +234,60 @@ class DatabaseManager:
         mirror_db = self.settings.local_stores_dir / "cassandra_mirror.db"
         mirror_ready = mirror_db.exists()
         endpoint = f"{','.join(self.settings.cassandra_hosts)}:{self.settings.cassandra_port}"
+        has_driver = importlib.util.find_spec("cassandra") is not None
+
+        if not self.cassandra_live and has_driver:
+            await self._connect_cassandra()
 
         if self.cassandra_live and self.cassandra_session is not None:
             try:
-                await asyncio.to_thread(
-                    self.cassandra_session.execute, "SELECT release_version FROM system.local"
-                )
+                def _verify_cql() -> tuple[str, int]:
+                    row = self.cassandra_session.execute(
+                        "SELECT release_version FROM system.local"
+                    ).one()
+                    ver = str(row.release_version) if row else "unknown"
+                    tables = list(
+                        self.cassandra_session.execute(
+                            "SELECT table_name FROM system_schema.tables WHERE keyspace_name = %s",
+                            (self.settings.cassandra_keyspace,),
+                        )
+                    )
+                    return ver, len(tables)
+
+                version, table_count = await asyncio.to_thread(_verify_cql)
                 return ServiceProbeResult(
                     service="cassandra",
                     status="HEALTHY",
                     live_connected=True,
                     fallback_active=False,
                     latency_ms=round((time.perf_counter() - t0) * 1000, 2),
-                    detail=f"Live Cassandra CQL query succeeded (keyspace={self.settings.cassandra_keyspace})",
+                    detail=(
+                        f"Live Cassandra {version} connected "
+                        f"(keyspace={self.settings.cassandra_keyspace}, {table_count} tables)"
+                    ),
                     endpoint=endpoint,
                 )
             except Exception as exc:
                 self.cassandra_live = False
-                err = f"Cassandra query failed ({type(exc).__name__})"
+                err = f"Cassandra CQL query failed ({type(exc).__name__})"
         else:
-            has_driver = importlib.util.find_spec("cassandra") is not None
-            err = (
-                f"Cassandra unreachable at {endpoint}"
-                if has_driver
-                else "cassandra-driver not installed locally; Cassandra cluster not connected"
-            )
+            if not has_driver:
+                err = "cassandra-driver not installed locally; Cassandra cluster not connected"
+            elif self._cassandra_last_error and "does not exist" in self._cassandra_last_error.lower():
+                return ServiceProbeResult(
+                    service="cassandra",
+                    status="STARTING",
+                    live_connected=False,
+                    fallback_active=mirror_ready,
+                    latency_ms=round((time.perf_counter() - t0) * 1000, 2),
+                    detail=(
+                        f"Cassandra node reachable at {endpoint}, awaiting keyspace "
+                        f"'{self.settings.cassandra_keyspace}' schema initialization."
+                    ),
+                    endpoint=endpoint,
+                )
+            else:
+                err = f"Cassandra unreachable at {endpoint}"
 
         if self.settings.execution_mode == "local" and mirror_ready:
             return ServiceProbeResult(
@@ -216,7 +301,7 @@ class DatabaseManager:
             )
         return ServiceProbeResult(
             service="cassandra",
-            status="UNAVAILABLE",
+            status="CONNECTION_ERROR",
             live_connected=False,
             fallback_active=False,
             latency_ms=round((time.perf_counter() - t0) * 1000, 2),
@@ -226,24 +311,43 @@ class DatabaseManager:
 
     async def probe_hdfs(self) -> ServiceProbeResult:
         t0 = time.perf_counter()
-        url = (
-            f"http://{self.settings.hdfs_namenode_host}:{self.settings.hdfs_webhdfs_port}"
-            "/webhdfs/v1/?op=LISTSTATUS"
-        )
+        base = f"http://{self.settings.hdfs_namenode_host}:{self.settings.hdfs_webhdfs_port}"
+        list_url = f"{base}/webhdfs/v1/?op=LISTSTATUS"
+        jmx_url = f"{base}/jmx?qry=Hadoop:service=NameNode,name=FSNamesystemState"
         mirror_ready = (self.settings.local_hdfs_mirror / "amr_intel" / "curated" / "parquet").exists()
 
         try:
-            async with httpx.AsyncClient(timeout=1.5) as client:
-                resp = await client.get(url)
+            async with httpx.AsyncClient(timeout=2.0) as client:
+                resp = await client.get(list_url)
                 if resp.status_code == 200:
+                    live_dns = 0
+                    try:
+                        jmx_resp = await client.get(jmx_url)
+                        if jmx_resp.status_code == 200:
+                            beans = jmx_resp.json().get("beans", [])
+                            if beans:
+                                live_dns = int(beans[0].get("NumLiveDataNodes", 0))
+                    except Exception:
+                        live_dns = 0
+
+                    if live_dns >= 1:
+                        return ServiceProbeResult(
+                            service="hdfs",
+                            status="HEALTHY",
+                            live_connected=True,
+                            fallback_active=False,
+                            latency_ms=round((time.perf_counter() - t0) * 1000, 2),
+                            detail=f"WebHDFS live ({live_dns} active DataNode{'s' if live_dns != 1 else ''})",
+                            endpoint=base,
+                        )
                     return ServiceProbeResult(
                         service="hdfs",
-                        status="HEALTHY",
-                        live_connected=True,
-                        fallback_active=False,
+                        status="STARTING",
+                        live_connected=False,
+                        fallback_active=mirror_ready,
                         latency_ms=round((time.perf_counter() - t0) * 1000, 2),
-                        detail="WebHDFS NameNode reachable and responding",
-                        endpoint=f"http://{self.settings.hdfs_namenode_host}:{self.settings.hdfs_webhdfs_port}",
+                        detail="HDFS NameNode reachable, awaiting DataNode registration.",
+                        endpoint=base,
                     )
                 err = f"WebHDFS returned HTTP {resp.status_code}"
         except Exception as exc:
@@ -257,16 +361,16 @@ class DatabaseManager:
                 fallback_active=True,
                 latency_ms=round((time.perf_counter() - t0) * 1000, 2),
                 detail=f"{err}. Using verified local HDFS data-lake mirror (.local_data/hdfs).",
-                endpoint=f"http://{self.settings.hdfs_namenode_host}:{self.settings.hdfs_webhdfs_port}",
+                endpoint=base,
             )
         return ServiceProbeResult(
             service="hdfs",
-            status="UNAVAILABLE",
+            status="CONNECTION_ERROR",
             live_connected=False,
             fallback_active=False,
             latency_ms=round((time.perf_counter() - t0) * 1000, 2),
             detail=err,
-            endpoint=f"http://{self.settings.hdfs_namenode_host}:{self.settings.hdfs_webhdfs_port}",
+            endpoint=base,
         )
 
     async def probe_spark(self) -> ServiceProbeResult:
@@ -276,21 +380,36 @@ class DatabaseManager:
             self.settings.local_hdfs_mirror / "amr_intel" / "analytics" / "parquet" / "window_trends_gho_sdg3d2.parquet"
         ).exists()
 
-        # 1. Check Spark Master Web UI JSON API
+        # 1. Check Spark Master Web UI JSON API (require ALIVE + >=1 registered worker)
         try:
-            async with httpx.AsyncClient(timeout=1.5) as client:
+            async with httpx.AsyncClient(timeout=2.0) as client:
                 resp = await client.get(webui)
                 if resp.status_code == 200:
                     info = resp.json()
-                    workers = info.get("aliveworkers", 0)
+                    status_str = str(info.get("status", "UNKNOWN"))
+                    workers = int(info.get("aliveworkers", 0))
+                    cores = int(info.get("cores", 0))
+                    if status_str == "ALIVE" and workers >= 1:
+                        return ServiceProbeResult(
+                            service="spark",
+                            status="HEALTHY",
+                            live_connected=True,
+                            fallback_active=False,
+                            latency_ms=round((time.perf_counter() - t0) * 1000, 2),
+                            detail=(
+                                f"Spark cluster live (status={status_str}, "
+                                f"workers={workers}, cores={cores})"
+                            ),
+                            endpoint=f"spark://{self.settings.spark_master_webui_host}:7077",
+                        )
                     return ServiceProbeResult(
                         service="spark",
-                        status="HEALTHY",
-                        live_connected=True,
-                        fallback_active=False,
+                        status="STARTING",
+                        live_connected=False,
+                        fallback_active=parquet_ready,
                         latency_ms=round((time.perf_counter() - t0) * 1000, 2),
-                        detail=f"Spark Master live (status={info.get('status')}, alive_workers={workers})",
-                        endpoint=self.settings.spark_master_url,
+                        detail=f"Spark Master reachable (status={status_str}), awaiting worker registration.",
+                        endpoint=f"spark://{self.settings.spark_master_webui_host}:7077",
                     )
         except Exception:
             pass
@@ -322,7 +441,7 @@ class DatabaseManager:
             )
         return ServiceProbeResult(
             service="spark",
-            status="UNAVAILABLE",
+            status="CONNECTION_ERROR",
             live_connected=False,
             fallback_active=False,
             latency_ms=round((time.perf_counter() - t0) * 1000, 2),
@@ -330,10 +449,11 @@ class DatabaseManager:
             endpoint=self.settings.spark_master_url,
         )
 
-    async def probe_gemini(self) -> ServiceProbeResult:
+    async def probe_gemini(self, force_live_check: bool = False) -> ServiceProbeResult:
         t0 = time.perf_counter()
         sdk_installed = importlib.util.find_spec("google.genai") is not None
         has_key = self.settings.has_gemini_api_key
+        endpoint = f"google-genai/{self.settings.gemini_model}"
 
         if not has_key:
             return ServiceProbeResult(
@@ -344,31 +464,65 @@ class DatabaseManager:
                 latency_ms=round((time.perf_counter() - t0) * 1000, 2),
                 detail=(
                     f"GEMINI_API_KEY not configured (model={self.settings.gemini_model}, "
-                    f"google-genai SDK installed={sdk_installed}). AI endpoints operate in deterministic grounded summary mode."
+                    f"google-genai SDK installed={sdk_installed}). AI endpoints use deterministic local fallback."
                 ),
-                endpoint=f"google-genai/{self.settings.gemini_model}",
+                endpoint=endpoint,
+                ai_connection_status="GEMINI_NOT_CONFIGURED",
             )
 
         if not sdk_installed:
             return ServiceProbeResult(
                 service="gemini",
-                status="UNAVAILABLE",
+                status="CONNECTION_ERROR",
                 live_connected=False,
                 fallback_active=True,
                 latency_ms=round((time.perf_counter() - t0) * 1000, 2),
-                detail="GEMINI_API_KEY is set, but official google-genai SDK is not installed (run pip install google-genai).",
-                endpoint=f"google-genai/{self.settings.gemini_model}",
+                detail="GEMINI_API_KEY is set, but official google-genai SDK is not installed.",
+                endpoint=endpoint,
+                ai_connection_status="GEMINI_API_ERROR",
             )
 
-        return ServiceProbeResult(
-            service="gemini",
-            status="HEALTHY",
-            live_connected=True,
-            fallback_active=False,
-            latency_ms=round((time.perf_counter() - t0) * 1000, 2),
-            detail=f"GEMINI_API_KEY configured & official google-genai SDK ready (model={self.settings.gemini_model})",
-            endpoint=f"google-genai/{self.settings.gemini_model}",
-        )
+        # Reuse recent verified probe (60s TTL) unless force_live_check=True
+        now = time.time()
+        if not force_live_check and self._gemini_probe_cache is not None:
+            expires_at, cached_res = self._gemini_probe_cache
+            if now < expires_at:
+                return cached_res
+
+        def _live_verify_model() -> str:
+            from google import genai
+
+            client = genai.Client(api_key=self.settings.gemini_api_key.get_secret_value())
+            model_info = client.models.get(model=self.settings.gemini_model)
+            return str(getattr(model_info, "name", self.settings.gemini_model))
+
+        try:
+            verified_name = await asyncio.to_thread(_live_verify_model)
+            res = ServiceProbeResult(
+                service="gemini",
+                status="HEALTHY",
+                live_connected=True,
+                fallback_active=False,
+                latency_ms=round((time.perf_counter() - t0) * 1000, 2),
+                detail=f"Live authenticated Gemini API verification succeeded ({verified_name})",
+                endpoint=endpoint,
+                ai_connection_status="GEMINI_CONNECTED",
+            )
+        except Exception as exc:
+            ai_status, svc_status, safe_err = classify_gemini_exception(exc)
+            res = ServiceProbeResult(
+                service="gemini",
+                status=svc_status,
+                live_connected=False,
+                fallback_active=True,
+                latency_ms=round((time.perf_counter() - t0) * 1000, 2),
+                detail=f"{safe_err}. Deterministic local fallback active.",
+                endpoint=endpoint,
+                ai_connection_status=ai_status,
+            )
+
+        self._gemini_probe_cache = (now + 60.0, res)
+        return res
 
 
 _db_manager: DatabaseManager | None = None

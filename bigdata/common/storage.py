@@ -69,7 +69,8 @@ def put_file_to_lake(local_src: Path, hdfs_dest: str) -> dict[str, Any]:
     # Always maintain local mirror for seamless local Spark/MR/backend fallback
     mirror_dest = hdfs_to_local_path(hdfs_dest)
     mirror_dest.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(local_src, mirror_dest)
+    if local_src.resolve() != mirror_dest.resolve():
+        shutil.copy2(local_src, mirror_dest)
 
     if STORAGE_MODE == "hdfs":
         is_live, detail = probe_webhdfs()
@@ -88,8 +89,9 @@ def put_file_to_lake(local_src: Path, hdfs_dest: str) -> dict[str, Any]:
             init_resp = requests.put(create_url, allow_redirects=False, timeout=10)
             if init_resp.status_code in (307, 302) and "Location" in init_resp.headers:
                 redirect_url = init_resp.headers["Location"]
-                # Replace container hostname with localhost when running from Windows host
-                redirect_url = redirect_url.replace("hdfs-datanode", HDFS_NAMENODE_HOST)
+                # Replace container hostname with localhost ONLY when running from host
+                if HDFS_NAMENODE_HOST in ("localhost", "127.0.0.1"):
+                    redirect_url = redirect_url.replace("hdfs-datanode", HDFS_NAMENODE_HOST)
                 with local_src.open("rb") as f:
                     upload_resp = requests.put(redirect_url, data=f, timeout=30)
                 upload_resp.raise_for_status()

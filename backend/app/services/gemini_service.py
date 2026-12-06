@@ -25,6 +25,7 @@ from datetime import datetime, timezone
 from typing import Any, AsyncIterator
 
 from backend.app.core.config import Settings, get_settings
+from backend.app.core.database import classify_gemini_exception
 from backend.app.core.logging import configure_logging
 from backend.app.repositories.mongo_repo import MongoRepository
 from backend.app.schemas.ai import (
@@ -227,6 +228,7 @@ class GeminiIntelligenceService:
         )
 
         ai_mode = "DETERMINISTIC_GROUNDED_FALLBACK"
+        ai_connection_status = "GEMINI_NOT_CONFIGURED"
         gemini_invoked = False
         notice: str | None = None
         content = fallback_markdown
@@ -235,22 +237,26 @@ class GeminiIntelligenceService:
             try:
                 content = await asyncio.to_thread(self._invoke_gemini_sync, full_prompt)
                 ai_mode = "GEMINI_LIVE"
+                ai_connection_status = "GEMINI_CONNECTED"
                 gemini_invoked = True
             except Exception as exc:
-                logger.warning("Gemini invocation fallback for %s (%s)", feature, type(exc).__name__)
+                ai_connection_status, _svc_status, safe_reason = classify_gemini_exception(exc)
+                logger.warning("Gemini invocation fallback for %s (%s)", feature, ai_connection_status)
                 notice = (
-                    f"Live Gemini API call unavailable ({type(exc).__name__}); "
-                    "returning deterministic summary derived strictly from verified backend analytics."
+                    f"{safe_reason}; returning deterministic local fallback strictly derived "
+                    "from verified backend analytics."
                 )
         else:
+            ai_connection_status = "GEMINI_NOT_CONFIGURED"
             notice = (
-                "GEMINI_API_KEY is not configured in backend environment; "
-                "returning deterministic summary derived strictly from verified backend analytics."
+                "GEMINI_API_KEY is not configured in backend environment (.env); "
+                "returning deterministic local fallback strictly derived from verified backend analytics."
             )
 
         resp = GroundedAiResponse(
             feature=feature,
             ai_mode=ai_mode,  # type: ignore[arg-type]
+            ai_connection_status=ai_connection_status,  # type: ignore[arg-type]
             gemini_invoked=gemini_invoked,
             model_used=self.settings.gemini_model,
             cache_hit=False,
@@ -626,7 +632,7 @@ class GeminiIntelligenceService:
         if not force_refresh:
             cached = await self._get_cached(cache_key)
             if cached is not None:
-                yield f"data: {json.dumps({'type': 'metadata', 'ai_mode': cached.ai_mode, 'cache_hit': True, 'model_used': cached.model_used, 'cache_key': cache_key})}\n\n"
+                yield f"data: {json.dumps({'type': 'metadata', 'ai_mode': cached.ai_mode, 'ai_connection_status': cached.ai_connection_status, 'gemini_invoked': cached.gemini_invoked, 'cache_hit': True, 'model_used': cached.model_used, 'cache_key': cache_key, 'notice': cached.notice})}\n\n"
                 yield f"data: {json.dumps({'type': 'chunk', 'text': cached.content_markdown})}\n\n"
                 yield f"data: {json.dumps({'type': 'done', 'cache_hit': True, 'grounded_evidence': cached.grounded_evidence})}\n\n"
                 return
@@ -639,6 +645,7 @@ class GeminiIntelligenceService:
         )
 
         ai_mode = "DETERMINISTIC_GROUNDED_FALLBACK"
+        ai_connection_status = "GEMINI_NOT_CONFIGURED"
         gemini_invoked = False
         notice: str | None = None
         chunks: list[str] = []
@@ -648,18 +655,21 @@ class GeminiIntelligenceService:
                 chunks = await asyncio.to_thread(self._stream_gemini_sync, full_prompt)
                 if chunks:
                     ai_mode = "GEMINI_LIVE"
+                    ai_connection_status = "GEMINI_CONNECTED"
                     gemini_invoked = True
             except Exception as exc:
-                logger.warning("Gemini streaming fallback for %s (%s)", feature, type(exc).__name__)
-                notice = f"Live Gemini streaming unavailable ({type(exc).__name__}); streamed deterministic grounded summary."
+                ai_connection_status, _svc_status, safe_reason = classify_gemini_exception(exc)
+                logger.warning("Gemini streaming fallback for %s (%s)", feature, ai_connection_status)
+                notice = f"{safe_reason}; streamed deterministic local fallback."
         else:
-            notice = "GEMINI_API_KEY not configured; streamed deterministic grounded summary from verified analytics."
+            ai_connection_status = "GEMINI_NOT_CONFIGURED"
+            notice = "GEMINI_API_KEY not configured in .env; streamed deterministic local fallback."
 
         if not chunks:
             # Stream deterministic verified summary in clean paragraph chunks
             chunks = [part + "\n" for part in fallback_markdown.splitlines()]
 
-        yield f"data: {json.dumps({'type': 'metadata', 'ai_mode': ai_mode, 'gemini_invoked': gemini_invoked, 'cache_hit': False, 'model_used': self.settings.gemini_model, 'cache_key': cache_key, 'notice': notice})}\n\n"
+        yield f"data: {json.dumps({'type': 'metadata', 'ai_mode': ai_mode, 'ai_connection_status': ai_connection_status, 'gemini_invoked': gemini_invoked, 'cache_hit': False, 'model_used': self.settings.gemini_model, 'cache_key': cache_key, 'notice': notice})}\n\n"
 
         assembled: list[str] = []
         for piece in chunks:
@@ -671,6 +681,7 @@ class GeminiIntelligenceService:
         resp = GroundedAiResponse(
             feature=feature,
             ai_mode=ai_mode,  # type: ignore[arg-type]
+            ai_connection_status=ai_connection_status,  # type: ignore[arg-type]
             gemini_invoked=gemini_invoked,
             model_used=self.settings.gemini_model,
             cache_hit=False,

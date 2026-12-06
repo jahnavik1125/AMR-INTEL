@@ -8,6 +8,7 @@ executes curated parameterized ANSI/Spark SQL views for the interactive explorer
 from __future__ import annotations
 
 import asyncio
+from decimal import Decimal
 import json
 import sqlite3
 import time
@@ -70,7 +71,11 @@ class SparkSqlRepository:
         path = self.analytics_parquet_dir / filename
         if not path.exists():
             return pd.DataFrame()
-        return pd.read_parquet(path)
+        df = pd.read_parquet(path)
+        for col in df.columns:
+            if df[col].dtype == "object" and df[col].dropna().map(lambda x: isinstance(x, Decimal)).any():
+                df[col] = df[col].map(lambda x: float(x) if isinstance(x, Decimal) else x)
+        return df
 
     async def read_early_warning_signals(self) -> list[dict[str, Any]]:
         def _load() -> list[dict[str, Any]]:

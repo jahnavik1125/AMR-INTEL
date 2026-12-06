@@ -62,9 +62,10 @@ services:
       CASSANDRA_DC: ${CASSANDRA_DATACENTER:-datacenter1}
       CASSANDRA_RACK: rack1
       CASSANDRA_ENDPOINT_SNITCH: GossipingPropertyFileSnitch
+      CASSANDRA_NUM_TOKENS: 8
       MAX_HEAP_SIZE: ${CASSANDRA_MAX_HEAP_SIZE:-512M}
       HEAP_NEWSIZE: ${CASSANDRA_HEAP_NEWSIZE:-128M}
-      JVM_OPTS: "-XX:+UseG1GC -Dcassandra.skip_wait_for_gossip_to_settle=0 -Dcassandra.initial_token=0"
+      JVM_OPTS: "-Dcassandra.skip_wait_for_gossip_to_settle=0"
     volumes:
       - cassandra_data:/var/lib/cassandra
       - ./database/cassandra:/docker-entrypoint-initdb.d:ro
@@ -91,7 +92,7 @@ services:
     environment:
       APP_ENV: ${APP_ENV:-development}
       EXECUTION_MODE: docker
-      STORAGE_MODE: ${STORAGE_MODE:-local}
+      STORAGE_MODE: ${STORAGE_MODE:-hdfs}
       MONGO_URI: mongodb://mongodb:27017
       MONGO_DB_NAME: ${MONGO_DB_NAME:-amr_intel}
       CASSANDRA_HOSTS: cassandra
@@ -100,12 +101,15 @@ services:
       HDFS_NAMENODE_HOST: hdfs-namenode
       HDFS_WEBHDFS_PORT: 9870
       SPARK_MASTER_URL: spark://spark-master:7077
+      SPARK_MASTER_WEBUI_HOST: spark-master
+      SPARK_MASTER_WEBUI_PORT: 8080
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       GEMINI_MODEL: ${GEMINI_MODEL:-gemini-4-hydrogen}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
     volumes:
       - ./.local_data:/app/.local_data
       - ./data/raw:/app/data/raw:ro
+      - ./data/reference:/app/data/reference:ro
     depends_on:
       mongodb:
         condition: service_healthy
@@ -120,6 +124,23 @@ services:
       timeout: 5s
       retries: 5
       start_period: 15s
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    container_name: amr-intel-frontend
+    profiles: ["core", "full"]
+    ports:
+      - "5173:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    mem_limit: 256m
+    mem_reservation: 64m
+    restart: unless-stopped
+    networks:
+      - amr_net
 
   # ----------------------------------------------------------------------------
   # BIGDATA PROFILE: Hadoop HDFS (NameNode + DataNode) & Apache Spark
@@ -216,8 +237,9 @@ services:
       SPARK_DAEMON_MEMORY: 384m
       SPARK_NO_DAEMONIZE: "true"
     volumes:
-      - ./bigdata/spark:/opt/amr-intel/spark:ro
+      - ./bigdata:/opt/amr-intel/bigdata:ro
       - ./data:/opt/amr-intel/data:ro
+      - ./.local_data:/opt/amr-intel/.local_data
     mem_limit: 640m
     mem_reservation: 256m
     restart: unless-stopped
@@ -254,8 +276,9 @@ services:
       SPARK_DAEMON_MEMORY: 256m
       SPARK_NO_DAEMONIZE: "true"
     volumes:
-      - ./bigdata/spark:/opt/amr-intel/spark:ro
+      - ./bigdata:/opt/amr-intel/bigdata:ro
       - ./data:/opt/amr-intel/data:ro
+      - ./.local_data:/opt/amr-intel/.local_data
     mem_limit: 1024m
     mem_reservation: 384m
     restart: unless-stopped

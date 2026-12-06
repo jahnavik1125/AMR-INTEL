@@ -1,0 +1,43 @@
+# AMR-INTEL — Render Blueprint (Cloud FastAPI Backend + Optional Static Frontend)
+# Deploy via Render Dashboard -> New -> Blueprint -> Connect https://github.com/jahnavik1125/AMR-INTEL
+
+services:
+  - type: web
+    name: amr-intel-api
+    runtime: docker
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: .
+    plan: free
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: EXECUTION_MODE
+        value: local
+      - key: STORAGE_MODE
+        value: local
+      - key: GEMINI_MODEL
+        value: gemini-4-hydrogen
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: CORS_ORIGINS
+        value: http://localhost:5173,http://127.0.0.1:5173
+      - key: CORS_ORIGIN_REGEX
+        value: ^https://.*\.(vercel\.app|netlify\.app|onrender\.com)$
+
+  - type: web
+    name: amr-intel-web
+    runtime: static
+    rootDir: frontend
+    buildCommand: npm ci && npm run build
+    staticPublishPath: dist
+    envVars:
+      - key: VITE_API_BASE_URL
+        fromService:
+          type: web
+          name: amr-intel-api
+          property: host
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
