@@ -4,12 +4,15 @@ import { ChevronDown, ChevronUp, Loader2, Send, Sparkles, User, X } from "lucide
 import { api } from "../../services/api";
 import type { AiConnectionStatus } from "../../types/api";
 import { MarkdownRenderer } from "../common/MarkdownRenderer";
-import { AiConnectionStatusBadge } from "../common/StatusBadge";
+import { AiConnectionStatusBadge, AiResponseStatusStrip } from "../common/StatusBadge";
 
 interface CopilotMessage {
   role: "user" | "assistant";
   text: string;
+  aiMode?: string;
   aiConnectionStatus?: AiConnectionStatus;
+  geminiInvoked?: boolean;
+  modelUsed?: string;
   cacheHit?: boolean;
   notice?: string | null;
   evidence?: Record<string, unknown>;
@@ -69,7 +72,10 @@ export const GeminiCopilotDrawer: React.FC<{
               const copy = prev.slice();
               copy[lastIdx] = {
                 ...last,
+                aiMode: meta.ai_mode ? String(meta.ai_mode) : undefined,
                 aiConnectionStatus: (meta.ai_connection_status as AiConnectionStatus) || aiConnectionStatus,
+                geminiInvoked: Boolean(meta.gemini_invoked),
+                modelUsed: meta.model_used ? String(meta.model_used) : undefined,
                 cacheHit: Boolean(meta.cache_hit),
                 notice: meta.notice ? String(meta.notice) : null,
               };
@@ -203,15 +209,15 @@ export const GeminiCopilotDrawer: React.FC<{
                         : "border border-line bg-elevated/60 text-ink"
                     }`}
                   >
-                    {m.role === "assistant" && m.aiConnectionStatus && (
-                      <div className="mb-2 flex flex-wrap items-center gap-1.5">
-                        <AiConnectionStatusBadge status={m.aiConnectionStatus} compact />
-                        {m.cacheHit && (
-                          <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] text-emerald-500">
-                            CACHE HIT
-                          </span>
-                        )}
-                      </div>
+                    {m.role === "assistant" && (m.aiConnectionStatus || m.aiMode) && (
+                      <AiResponseStatusStrip
+                        aiMode={m.aiMode}
+                        aiConnectionStatus={m.aiConnectionStatus}
+                        geminiInvoked={m.geminiInvoked}
+                        cacheHit={m.cacheHit}
+                        modelUsed={m.modelUsed}
+                        notice={m.notice}
+                      />
                     )}
 
                     {m.role === "assistant" ? (

@@ -13,13 +13,16 @@ import { api } from "../services/api";
 import type { AiConnectionStatus, GroundedAiResponse } from "../types/api";
 import { GlassCard } from "../components/common/GlassCard";
 import { MarkdownRenderer } from "../components/common/MarkdownRenderer";
-import { AiConnectionStatusBadge } from "../components/common/StatusBadge";
+import { AiConnectionStatusBadge, AiResponseStatusStrip } from "../components/common/StatusBadge";
 import { PageTransition } from "../components/layout/PageTransition";
 
 interface ChatTurn {
   role: "user" | "assistant";
   text: string;
+  aiMode?: string;
   aiConnectionStatus?: AiConnectionStatus;
+  geminiInvoked?: boolean;
+  modelUsed?: string;
   cacheHit?: boolean;
   notice?: string | null;
   evidence?: Record<string, unknown>;
@@ -90,8 +93,11 @@ export const AiStudioPage: React.FC<{
               const copy = prev.slice();
               copy[idx] = {
                 ...copy[idx],
+                aiMode: meta.ai_mode ? String(meta.ai_mode) : undefined,
                 aiConnectionStatus:
                   (meta.ai_connection_status as AiConnectionStatus) || aiConnectionStatus,
+                geminiInvoked: Boolean(meta.gemini_invoked),
+                modelUsed: meta.model_used ? String(meta.model_used) : undefined,
                 cacheHit: Boolean(meta.cache_hit),
                 notice: meta.notice ? String(meta.notice) : null,
               };
@@ -145,8 +151,11 @@ export const AiStudioPage: React.FC<{
               const copy = prev.slice();
               copy[idx] = {
                 ...copy[idx],
+                aiMode: meta.ai_mode ? String(meta.ai_mode) : undefined,
                 aiConnectionStatus:
                   (meta.ai_connection_status as AiConnectionStatus) || aiConnectionStatus,
+                geminiInvoked: Boolean(meta.gemini_invoked),
+                modelUsed: meta.model_used ? String(meta.model_used) : undefined,
                 cacheHit: Boolean(meta.cache_hit),
                 notice: meta.notice ? String(meta.notice) : null,
               };
@@ -191,7 +200,10 @@ export const AiStudioPage: React.FC<{
         {
           role: "assistant",
           text: res.content_markdown,
+          aiMode: res.ai_mode,
           aiConnectionStatus: res.ai_connection_status,
+          geminiInvoked: res.gemini_invoked,
+          modelUsed: res.model_used,
           cacheHit: res.cache_hit,
           notice: res.notice,
           evidence: res.grounded_evidence,
@@ -287,17 +299,15 @@ export const AiStudioPage: React.FC<{
                       : "flex-1 border border-line bg-elevated/45"
                   }`}
                 >
-                  {m.role === "assistant" && (m.aiConnectionStatus || m.cacheHit) && (
-                    <div className="mb-2.5 flex flex-wrap items-center gap-2 font-mono text-[10px]">
-                      {m.aiConnectionStatus && (
-                        <AiConnectionStatusBadge status={m.aiConnectionStatus} compact />
-                      )}
-                      {m.cacheHit && (
-                        <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-emerald-500">
-                          CACHE HIT
-                        </span>
-                      )}
-                    </div>
+                  {m.role === "assistant" && (m.aiConnectionStatus || m.aiMode) && (
+                    <AiResponseStatusStrip
+                      aiMode={m.aiMode}
+                      aiConnectionStatus={m.aiConnectionStatus}
+                      geminiInvoked={m.geminiInvoked}
+                      cacheHit={m.cacheHit}
+                      modelUsed={m.modelUsed}
+                      notice={m.notice}
+                    />
                   )}
 
                   {m.role === "assistant" ? (
@@ -419,7 +429,10 @@ export const AiStudioPage: React.FC<{
                       {
                         role: "assistant",
                         text: item.content_markdown,
+                        aiMode: item.ai_mode,
                         aiConnectionStatus: item.ai_connection_status,
+                        geminiInvoked: item.gemini_invoked,
+                        modelUsed: item.model_used,
                         cacheHit: true,
                         notice: item.notice,
                         evidence: item.grounded_evidence,

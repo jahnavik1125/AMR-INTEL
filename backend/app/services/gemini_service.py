@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import threading
 import time
 from datetime import datetime, timezone
 from typing import Any, AsyncIterator
@@ -104,23 +105,44 @@ class GeminiIntelligenceService:
         )
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:24]
 
+    def _is_cacheable_response(self, resp: GroundedAiResponse) -> bool:
+        """
+        Never cache failed/errored Gemini responses.
+        When GEMINI_API_KEY is configured, only cache genuine GEMINI_LIVE outputs.
+        """
+        if resp.ai_connection_status in ("GEMINI_API_ERROR", "GEMINI_AUTH_FAILED"):
+            return False
+        if self.settings.has_gemini_api_key and not resp.gemini_invoked:
+            return False
+        return True
+
+    def _is_valid_cached_doc(self, doc: dict[str, Any]) -> bool:
+        status_val = doc.get("ai_connection_status")
+        if status_val in ("GEMINI_API_ERROR", "GEMINI_AUTH_FAILED"):
+            return False
+        if self.settings.has_gemini_api_key and not bool(doc.get("gemini_invoked")):
+            return False
+        return True
+
     async def _get_cached(self, cache_key: str) -> GroundedAiResponse | None:
         now = time.time()
         entry = self._mem_cache.get(cache_key)
         if entry is not None:
             expires_at, doc = entry
-            if now < expires_at:
+            if now < expires_at and self._is_valid_cached_doc(doc):
                 return GroundedAiResponse(**{**doc, "cache_hit": True})
             self._mem_cache.pop(cache_key, None)
 
         stored = await self.mongo.get_cached_ai_briefing(cache_key)
-        if stored is not None:
+        if stored is not None and self._is_valid_cached_doc(stored):
             ttl = self.settings.gemini_cache_ttl_seconds
             self._mem_cache[cache_key] = (now + ttl, stored)
             return GroundedAiResponse(**{**stored, "cache_hit": True})
         return None
 
     async def _store_cache(self, resp: GroundedAiResponse) -> None:
+        if not self._is_cacheable_response(resp):
+            return
         doc = resp.model_dump()
         doc["cache_hit"] = False
         self._mem_cache[resp.cache_key] = (
@@ -135,21 +157,39 @@ class GeminiIntelligenceService:
     def _create_genai_client(self) -> Any:
         from google import genai
 
-        return genai.Client(api_key=self.settings.gemini_api_key.get_secret_value())
+        return genai.Client(
+            api_key=self.settings.gemini_api_key.get_secret_value(),
+            http_options={
+                "retry_options": {
+                    "attempts": 2,
+                    "initial_delay": 0.5,
+                    "max_delay": 2.0,
+                }
+            },
+        )
+
+    def _generation_config(self) -> dict[str, Any]:
+        cfg: dict[str, Any] = {
+            "max_output_tokens": self.settings.gemini_max_output_tokens,
+            "thinking_level": self.settings.gemini_thinking_level,
+        }
+        return cfg
 
     def _invoke_gemini_sync(self, prompt: str) -> str:
         """Invoke official google-genai SDK (Interactions API v1 primary)."""
         client = self._create_genai_client()
         model = self.settings.gemini_model
-        max_tokens = self.settings.gemini_max_output_tokens
+        gen_cfg = self._generation_config()
+        timeout_sec = self.settings.gemini_request_timeout_seconds
 
         if hasattr(client, "interactions"):
             interaction = client.interactions.create(
                 model=model,
                 input=prompt,
                 system_instruction=GROUNDED_SYSTEM_INSTRUCTION,
-                generation_config={"max_output_tokens": max_tokens},
+                generation_config=gen_cfg,
                 store=False,
+                timeout=timeout_sec,
             )
             text = getattr(interaction, "output_text", None)
             if text:
@@ -162,7 +202,7 @@ class GeminiIntelligenceService:
             contents=prompt,
             config={
                 "system_instruction": GROUNDED_SYSTEM_INSTRUCTION,
-                "max_output_tokens": max_tokens,
+                "max_output_tokens": self.settings.gemini_max_output_tokens,
             },
         )
         text = getattr(resp, "text", None)
@@ -170,40 +210,44 @@ class GeminiIntelligenceService:
             return str(text).strip()
         raise RuntimeError("Gemini generate_content returned empty text.")
 
-    def _stream_gemini_sync(self, prompt: str) -> list[str]:
-        """Collect or stream text deltas from official google-genai SDK."""
+    def _iter_gemini_stream_sync(self, prompt: str):
+        """Yield live text deltas from official google-genai SDK."""
         client = self._create_genai_client()
         model = self.settings.gemini_model
-        max_tokens = self.settings.gemini_max_output_tokens
-        chunks: list[str] = []
+        gen_cfg = self._generation_config()
+        timeout_sec = self.settings.gemini_request_timeout_seconds
 
         if hasattr(client, "interactions"):
             stream = client.interactions.create(
                 model=model,
                 input=prompt,
                 system_instruction=GROUNDED_SYSTEM_INSTRUCTION,
-                generation_config={"max_output_tokens": max_tokens},
+                generation_config=gen_cfg,
                 store=False,
                 stream=True,
+                timeout=timeout_sec,
             )
             for event in stream:
                 if getattr(event, "event_type", None) == "step.delta":
                     delta = getattr(event, "delta", None)
                     if getattr(delta, "type", None) == "text" and getattr(delta, "text", None):
-                        chunks.append(str(delta.text))
-            return chunks
+                        yield str(delta.text)
+            return
 
         for chunk in client.models.generate_content_stream(
             model=model,
             contents=prompt,
             config={
                 "system_instruction": GROUNDED_SYSTEM_INSTRUCTION,
-                "max_output_tokens": max_tokens,
+                "max_output_tokens": self.settings.gemini_max_output_tokens,
             },
         ):
             if getattr(chunk, "text", None):
-                chunks.append(str(chunk.text))
-        return chunks
+                yield str(chunk.text)
+
+    def _stream_gemini_sync(self, prompt: str) -> list[str]:
+        """Collect text deltas (compatibility helper)."""
+        return list(self._iter_gemini_stream_sync(prompt))
 
     async def _run_grounded_generation(
         self,
@@ -223,7 +267,7 @@ class GeminiIntelligenceService:
         full_prompt = (
             f"{task_prompt}\n\n"
             "<VERIFIED_SURVEILLANCE_DATA>\n"
-            f"{json.dumps(evidence, indent=2, ensure_ascii=False)}\n"
+            f"{json.dumps(evidence, separators=(',', ':'), ensure_ascii=False)}\n"
             "</VERIFIED_SURVEILLANCE_DATA>"
         )
 
@@ -251,7 +295,7 @@ class GeminiIntelligenceService:
                 )
             except Exception as exc:
                 ai_connection_status, _svc_status, safe_reason = classify_gemini_exception(exc)
-                logger.warning("Gemini invocation fallback for %s (%s)", feature, ai_connection_status)
+                logger.warning("Gemini invocation fallback for %s (%s): %s", feature, ai_connection_status, safe_reason)
                 notice = (
                     f"{safe_reason}; returning deterministic local fallback strictly derived "
                     "from verified backend analytics."
@@ -650,7 +694,7 @@ class GeminiIntelligenceService:
         full_prompt = (
             f"{task_prompt}\n\n"
             "<VERIFIED_SURVEILLANCE_DATA>\n"
-            f"{json.dumps(evidence, indent=2, ensure_ascii=False)}\n"
+            f"{json.dumps(evidence, separators=(',', ':'), ensure_ascii=False)}\n"
             "</VERIFIED_SURVEILLANCE_DATA>"
         )
 
@@ -658,44 +702,80 @@ class GeminiIntelligenceService:
         ai_connection_status = "GEMINI_NOT_CONFIGURED"
         gemini_invoked = False
         notice: str | None = None
-        chunks: list[str] = []
+        assembled: list[str] = []
 
         if self.settings.has_gemini_api_key:
+            loop = asyncio.get_running_loop()
+            queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
+
+            def _stream_worker() -> None:
+                try:
+                    for piece in self._iter_gemini_stream_sync(full_prompt):
+                        if piece:
+                            loop.call_soon_threadsafe(queue.put_nowait, ("chunk", piece))
+                    loop.call_soon_threadsafe(queue.put_nowait, ("end", None))
+                except Exception as exc:
+                    loop.call_soon_threadsafe(queue.put_nowait, ("error", exc))
+
+            worker = threading.Thread(target=_stream_worker, daemon=True)
+            worker.start()
+
+            deadline = time.monotonic() + self.settings.gemini_request_timeout_seconds
+            emitted_metadata = False
+
             try:
-                chunks = await asyncio.wait_for(
-                    asyncio.to_thread(self._stream_gemini_sync, full_prompt),
-                    timeout=self.settings.gemini_request_timeout_seconds,
-                )
-                if chunks:
-                    ai_mode = "GEMINI_LIVE"
-                    ai_connection_status = "GEMINI_CONNECTED"
-                    gemini_invoked = True
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise asyncio.TimeoutError()
+                    kind, payload = await asyncio.wait_for(queue.get(), timeout=remaining)
+
+                    if kind == "chunk":
+                        if not emitted_metadata:
+                            ai_mode = "GEMINI_LIVE"
+                            ai_connection_status = "GEMINI_CONNECTED"
+                            gemini_invoked = True
+                            emitted_metadata = True
+                            yield f"data: {json.dumps({'type': 'metadata', 'ai_mode': ai_mode, 'ai_connection_status': ai_connection_status, 'gemini_invoked': True, 'cache_hit': False, 'model_used': self.settings.gemini_model, 'cache_key': cache_key, 'notice': None})}\n\n"
+                        assembled.append(str(payload))
+                        yield f"data: {json.dumps({'type': 'chunk', 'text': str(payload)})}\n\n"
+                    elif kind == "error":
+                        raise payload
+                    elif kind == "end":
+                        break
             except asyncio.TimeoutError:
-                ai_connection_status = "GEMINI_API_ERROR"
-                logger.warning("Gemini streaming timed out for %s", feature)
-                notice = (
-                    f"Gemini streaming timed out after {self.settings.gemini_request_timeout_seconds:.0f}s; "
-                    "streamed deterministic local fallback."
-                )
+                if not emitted_metadata:
+                    ai_connection_status = "GEMINI_API_ERROR"
+                    logger.warning("Gemini streaming timed out for %s", feature)
+                    notice = (
+                        f"Gemini streaming timed out after {self.settings.gemini_request_timeout_seconds:.0f}s; "
+                        "streamed deterministic local fallback."
+                    )
             except Exception as exc:
-                ai_connection_status, _svc_status, safe_reason = classify_gemini_exception(exc)
-                logger.warning("Gemini streaming fallback for %s (%s)", feature, ai_connection_status)
-                notice = f"{safe_reason}; streamed deterministic local fallback."
+                if not emitted_metadata:
+                    ai_connection_status, _svc_status, safe_reason = classify_gemini_exception(exc)
+                    logger.warning("Gemini streaming fallback for %s (%s): %s", feature, ai_connection_status, safe_reason)
+                    notice = f"{safe_reason}; streamed deterministic local fallback."
+
+            if not emitted_metadata:
+                if not notice:
+                    ai_connection_status = "GEMINI_API_ERROR"
+                    notice = "Gemini stream returned empty text; streamed deterministic local fallback."
+                fallback_chunks = [part + "\n" for part in fallback_markdown.splitlines()]
+                yield f"data: {json.dumps({'type': 'metadata', 'ai_mode': ai_mode, 'ai_connection_status': ai_connection_status, 'gemini_invoked': False, 'cache_hit': False, 'model_used': self.settings.gemini_model, 'cache_key': cache_key, 'notice': notice})}\n\n"
+                for piece in fallback_chunks:
+                    assembled.append(piece)
+                    yield f"data: {json.dumps({'type': 'chunk', 'text': piece})}\n\n"
+                    await asyncio.sleep(0)
         else:
             ai_connection_status = "GEMINI_NOT_CONFIGURED"
             notice = "GEMINI_API_KEY not configured in .env; streamed deterministic local fallback."
-
-        if not chunks:
-            # Stream deterministic verified summary in clean paragraph chunks
-            chunks = [part + "\n" for part in fallback_markdown.splitlines()]
-
-        yield f"data: {json.dumps({'type': 'metadata', 'ai_mode': ai_mode, 'ai_connection_status': ai_connection_status, 'gemini_invoked': gemini_invoked, 'cache_hit': False, 'model_used': self.settings.gemini_model, 'cache_key': cache_key, 'notice': notice})}\n\n"
-
-        assembled: list[str] = []
-        for piece in chunks:
-            assembled.append(piece)
-            yield f"data: {json.dumps({'type': 'chunk', 'text': piece})}\n\n"
-            await asyncio.sleep(0)
+            fallback_chunks = [part + "\n" for part in fallback_markdown.splitlines()]
+            yield f"data: {json.dumps({'type': 'metadata', 'ai_mode': ai_mode, 'ai_connection_status': ai_connection_status, 'gemini_invoked': False, 'cache_hit': False, 'model_used': self.settings.gemini_model, 'cache_key': cache_key, 'notice': notice})}\n\n"
+            for piece in fallback_chunks:
+                assembled.append(piece)
+                yield f"data: {json.dumps({'type': 'chunk', 'text': piece})}\n\n"
+                await asyncio.sleep(0)
 
         final_text = "".join(assembled).strip()
         resp = GroundedAiResponse(

@@ -18,7 +18,7 @@ from typing import Any
 import httpx
 
 from backend.app.core.config import Settings, get_settings
-from backend.app.core.logging import configure_logging, redact_uri_credentials
+from backend.app.core.logging import configure_logging, redact_sensitive_text, redact_uri_credentials
 
 logger = configure_logging()
 
@@ -41,9 +41,13 @@ def classify_gemini_exception(exc: Exception) -> tuple[str, str, str]:
     Classify a real google-genai exception without ever leaking secrets.
     Returns (ai_connection_status, service_status, safe_detail).
     """
-    msg = str(exc)
-    lower = msg.lower()
-    code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
+    raw_msg = redact_sensitive_text(str(exc) or "")
+    lower = raw_msg.lower()
+    code = (
+        getattr(exc, "code", None)
+        or getattr(exc, "status_code", None)
+        or getattr(getattr(exc, "response", None), "status_code", None)
+    )
     if (
         code in (401, 403)
         or "api_key_invalid" in lower
@@ -55,12 +59,34 @@ def classify_gemini_exception(exc: Exception) -> tuple[str, str, str]:
         return (
             "GEMINI_AUTH_FAILED",
             "AUTHENTICATION_ERROR",
-            f"Gemini authentication failed ({type(exc).__name__})",
+            f"Gemini authentication failed (HTTP {code or 401}, {type(exc).__name__})",
         )
+
+    code_tag = f"HTTP {code}" if code else type(exc).__name__
+    if code == 429 or "resource_exhausted" in lower or "quota" in lower or "rate limit" in lower:
+        return (
+            "GEMINI_API_ERROR",
+            "CONNECTION_ERROR",
+            f"Gemini API quota/rate limit exceeded ({code_tag})",
+        )
+    if code == 404 or "not found" in lower:
+        return (
+            "GEMINI_API_ERROR",
+            "CONNECTION_ERROR",
+            f"Gemini model/endpoint unavailable ({code_tag})",
+        )
+    if code == 503 or "unavailable" in lower or "overloaded" in lower:
+        return (
+            "GEMINI_API_ERROR",
+            "CONNECTION_ERROR",
+            f"Gemini upstream temporarily overloaded ({code_tag})",
+        )
+    short_reason = " ".join(raw_msg.split())[:120]
+    suffix = f": {short_reason}" if short_reason else ""
     return (
         "GEMINI_API_ERROR",
         "CONNECTION_ERROR",
-        f"Gemini API connection error ({type(exc).__name__})",
+        f"Gemini API error ({code_tag}){suffix}",
     )
 
 

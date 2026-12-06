@@ -183,6 +183,9 @@ class TestProductionHardening(unittest.TestCase):
             self.assertEqual(res.ai_connection_status, "GEMINI_API_ERROR")
             self.assertFalse(res.gemini_invoked)
             self.assertIn("timed out", (res.notice or "").lower())
+            # Verify failed Gemini responses are NEVER stored in cache
+            self.assertNotIn(res.cache_key, svc._mem_cache)
+            self.assertIsNone(asyncio.run(svc._get_cached(res.cache_key)))
 
     def test_04_restrictive_cors_and_no_credentials(self) -> None:
         base = get_settings()

@@ -122,6 +122,65 @@ export const AiConnectionStatusBadge: React.FC<{
   );
 };
 
+export const AiResponseStatusStrip: React.FC<{
+  aiMode?: string;
+  aiConnectionStatus?: AiConnectionStatus;
+  geminiInvoked?: boolean;
+  cacheHit?: boolean;
+  modelUsed?: string;
+  notice?: string | null;
+}> = ({ aiMode, aiConnectionStatus, geminiInvoked, cacheHit, modelUsed, notice }) => {
+  const isLive = Boolean(geminiInvoked) || aiMode === "GEMINI_LIVE";
+  const isApiError =
+    aiConnectionStatus === "GEMINI_API_ERROR" || aiConnectionStatus === "GEMINI_AUTH_FAILED";
+  const isNotConfigured = aiConnectionStatus === "GEMINI_NOT_CONFIGURED";
+
+  return (
+    <div className="mb-2.5 space-y-1.5">
+      <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
+        {isLive ? (
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-0.5 font-semibold text-emerald-600 dark:text-emerald-300">
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+            GEMINI LIVE{modelUsed ? ` • ${modelUsed}` : ""}
+          </span>
+        ) : (
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/15 px-2.5 py-0.5 font-semibold text-amber-700 dark:text-amber-300">
+            <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
+            DETERMINISTIC FALLBACK
+          </span>
+        )}
+
+        {isApiError && (
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/45 bg-rose-500/15 px-2.5 py-0.5 font-semibold text-rose-600 dark:text-rose-300">
+            <span className="h-1.5 w-1.5 rounded-full bg-rose-500" />
+            {aiConnectionStatus === "GEMINI_AUTH_FAILED"
+              ? "GEMINI AUTH ERROR"
+              : "GEMINI API ERROR"}
+          </span>
+        )}
+
+        {!isLive && isNotConfigured && (
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-500/40 bg-slate-500/15 px-2.5 py-0.5 font-semibold text-slate-600 dark:text-slate-300">
+            NOT CONFIGURED
+          </span>
+        )}
+
+        {cacheHit && (
+          <span className="inline-flex items-center gap-1 rounded-full border border-sky-500/40 bg-sky-500/15 px-2.5 py-0.5 font-semibold text-sky-700 dark:text-sky-300">
+            CACHED RESPONSE
+          </span>
+        )}
+      </div>
+
+      {notice && !isLive && (
+        <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 font-mono text-[10px] leading-relaxed text-amber-700 dark:text-amber-300">
+          {notice}
+        </p>
+      )}
+    </div>
+  );
+};
+
 export const SeverityBadge: React.FC<{ severity: string }> = ({ severity }) => {
   const key = severity.toUpperCase();
   const map: Record<string, string> = {
